@@ -121,6 +121,14 @@ vendor/         patched copy of egui_commonmark
 Remote access gives a paired phone control over your agents and the files they can reach.
 Read [SECURITY.md](SECURITY.md) before turning it on.
 
+## Authors
+
+Built by [@telmiroslav](https://github.com/telmiroslav) together with AI coding agents:
+
+- **Claude** (Anthropic), via Claude Code
+- **GPT** (OpenAI), via Codex CLI
+- **Gemini** (Google), via Antigravity CLI
+
 ## License
 
 [MIT](LICENSE). `vendor/egui_commonmark` is a patched copy of

@@ -110,6 +110,14 @@ install -Dm644 assets/my-agents.svg ~/.local/share/icons/hicolor/scalable/apps/m
 Привязанный телефон управляет вашими агентами и файлами, к которым у них есть доступ.
 Прочитайте [SECURITY.md](SECURITY.md), прежде чем включать удалённый доступ.
 
+## Авторы
+
+Проект делает [@telmiroslav](https://github.com/telmiroslav) вместе с ИИ-агентами для программирования:
+
+- **Claude** (Anthropic), через Claude Code
+- **GPT** (OpenAI), через Codex CLI
+- **Gemini** (Google), через Antigravity CLI
+
 ## Лицензия
 
 [MIT](LICENSE). `vendor/egui_commonmark` — копия
