@@ -1,0 +1,26 @@
+[package]
+name = "my-agents"
+version = "0.2.0"
+edition = "2021"
+description = "Desktop chat app over the official Claude Code, Codex and Antigravity CLIs, with a native iOS client."
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard", "links"] }
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
+egui_commonmark = { version = "0.27", default-features = false, features = ["pulldown_cmark"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+rand = "0.9"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+egui_extras = { version = "0.38", default-features = false, features = ["image", "file"] }
+libc = "0.2"
+
+[patch.crates-io]
+egui_commonmark = { path = "vendor/egui_commonmark" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"

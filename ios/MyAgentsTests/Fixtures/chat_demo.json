@@ -1,0 +1,129 @@
+{
+    "id": "demo",
+    "folder": "/tmp/myagents-fixture-18788/projects/my-agents",
+    "title": "Разбор проекта",
+    "provider": "claude",
+    "model": "opus",
+    "effort": "high",
+    "mode": "Ask",
+    "ultra": false,
+    "fast": false,
+    "running": false,
+    "can_steer": false,
+    "interrupt_for_queue": false,
+    "context": [
+        42000,
+        200000
+    ],
+    "messages": [
+        {
+            "kind": "User",
+            "text": "Посмотри проект и покажи главное",
+            "files": [
+                "/tmp/myagents-fixture-18788/projects/my-agents/screenshot.png"
+            ],
+            "at": "2026-12-15T08:12:17.062495413Z",
+            "uuid": "uuid-1"
+        },
+        {
+            "kind": "Assistant",
+            "account": "c1",
+            "provider": "claude",
+            "model": "Opus",
+            "effort": "high",
+            "parts": [
+                {
+                    "t": "Thinking",
+                    "text": "Сначала посмотрю структуру."
+                },
+                {
+                    "t": "Plan",
+                    "items": [
+                        {
+                            "text": "Прочитать файлы",
+                            "status": "Done"
+                        }
+                    ]
+                },
+                {
+                    "t": "Text",
+                    "key": "t",
+                    "text": "Смотрю файлы."
+                },
+                {
+                    "t": "Tool",
+                    "id": "tool-Bash-ls -la",
+                    "title": "Bash",
+                    "detail": "ls -la",
+                    "status": "Ok",
+                    "output": "total 2\nmain.rs\napp.rs",
+                    "files": []
+                },
+                {
+                    "t": "Tool",
+                    "id": "tool-Read-src/main.rs",
+                    "title": "Read",
+                    "detail": "src/main.rs",
+                    "status": "Ok",
+                    "output": "fn main() {}",
+                    "files": []
+                },
+                {
+                    "t": "Asked",
+                    "question": "Показывать тесты?",
+                    "answer": "Да"
+                },
+                {
+                    "t": "Text",
+                    "key": "t",
+                    "text": "## Итог разбора\n\n| Файл | Строк |\n|---|---:|\n| main.rs | 120 |\n| app.rs | 4200 |\n\n> Цитата: проверяй сборку после правок.\n\n1. Первый пункт\n   - вложенный пункт\n2. Второй пункт\n\nДокументация: https://example.com/docs\n\n```bash\ncargo test --offline\n```\n\n![График](/tmp/myagents-fixture-18788/projects/my-agents/chart.png)"
+                }
+            ],
+            "at": "2026-12-15T08:14:17.062495413Z",
+            "done": true,
+            "error": null
+        },
+        {
+            "kind": "Switch",
+            "from": "Claude · Opus",
+            "to": "GPT · GPT-6",
+            "handoff": true,
+            "at": "2026-12-16T07:52:17.062495413Z"
+        },
+        {
+            "kind": "Notice",
+            "text": "Лимит аккаунта Claude 1 исчерпан, ответ повторён на Claude 2",
+            "at": "2026-12-16T07:57:17.062495413Z"
+        },
+        {
+            "kind": "User",
+            "text": "Спасибо, а что с тестами?",
+            "files": [],
+            "at": "2026-12-16T08:02:17.062495413Z",
+            "uuid": "uuid-1"
+        },
+        {
+            "kind": "Assistant",
+            "account": "c1",
+            "provider": "claude",
+            "model": "Opus",
+            "effort": "high",
+            "parts": [
+                {
+                    "t": "Text",
+                    "key": "t",
+                    "text": "Все тесты проходят: **145** из 145."
+                }
+            ],
+            "at": "2026-12-16T08:03:17.062495413Z",
+            "done": true,
+            "error": null
+        }
+    ],
+    "queue": [],
+    "approvals": [],
+    "asks": [],
+    "native_mode": "Ask",
+    "reply_chips": [],
+    "reply_options": null
+}

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=My Agents
+GenericName=Оболочка для Claude, Codex и Antigravity
+Comment=Дерево папок и сессии агентов со сменой модели без потери истории
+Exec=my-agents
+Icon=my-agents
+Terminal=false
+Categories=Development;
+Keywords=agents;claude;codex;gpt;gemini;antigravity;агенты;клод;гпт;гемини;
+StartupWMClass=my-agents

@@ -1,0 +1,71 @@
+# My Agents for iOS
+
+Native client for iPhone and iPad (iOS 17+, Swift 5.9+, plain SwiftUI, no third-party
+packages). It is a thin client for the server built into the desktop app (`src/remote`).
+
+## 1. Open the project
+
+1. Clone the repository on a Mac with **Xcode 15** or newer.
+2. Open `ios/MyAgents.xcodeproj`, or regenerate it from `project.yml` with
+   [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen && xcodegen generate`.
+
+## 2. Signing
+
+1. Add your Apple ID in **Xcode → Settings → Accounts**.
+2. Select the **MyAgents** target → **Signing & Capabilities**, pick your **Team**.
+3. Set a unique **Bundle Identifier**, e.g. `com.yourname.myagents` (the default
+   `com.myagents.ios` is only a placeholder).
+4. Connect your iPhone, select it as the run destination and press **Run (⌘R)**. On the
+   phone, enable **Developer Mode** and trust the developer certificate if asked.
+
+With a free Apple ID (Personal Team) the app works for 7 days and push notifications are
+not available. A paid Apple Developer membership removes both limits and enables TestFlight
+(**Product → Archive → Distribute App → TestFlight**).
+
+## 3. Push notifications (optional)
+
+The app already declares `aps-environment` and the `remote-notification` background mode.
+
+1. In **Signing & Capabilities**, make sure **Push Notifications** is present.
+2. In the [Apple Developer portal](https://developer.apple.com/account/resources/authkeys/list),
+   create a key with **Apple Push Notifications service (APNs)** and download
+   `AuthKey_XXXXXXXXXX.p8` (it can be downloaded only once).
+3. In the desktop app's remote access settings (or `~/.config/my-agents/config.json`), set
+   the key path, **Key ID**, **Team ID** and your **Bundle ID**.
+4. In the iOS app, open **Settings → Push notifications (APNs)** and allow notifications.
+
+Debug builds from Xcode use the APNs sandbox, TestFlight and release builds use production;
+the app tells the server which one to use.
+
+## 4. Pairing
+
+1. On the computer, open **Settings → Remote access** in My Agents and turn it on. It shows a QR code and the server address.
+2. In the iOS app, tap **Scan QR**, or enter the address and pairing code manually.
+3. Allow **Local Network** access when iOS asks.
+
+The phone can reach the computer through:
+
+- **Built-in tunnel** (default): an HTTPS address that works from anywhere, nothing to install.
+- **Tailscale**: install it on both devices; the address looks like `http://100.x.x.x:8787`.
+- **Same Wi-Fi**: the computer's LAN address, e.g. `http://192.168.1.42:8787`.
+
+## 5. Building from Linux on a remote Mac
+
+The scripts in `ios/tools/` copy `ios/` to a Mac over SSH, build it with XcodeGen and run
+tests. The Mac needs Xcode, XcodeGen and key-based SSH login. By default the SSH host is
+`mac` (an alias in `~/.ssh/config`); override it with `MAC_HOST=user@host`.
+
+- `./ios/tools/mac-build.sh` — build the app and tests for the simulator; the regenerated
+  `project.pbxproj` is copied back.
+- `./ios/tools/ui-test.sh [test ids…]` — unit and UI tests in a visible simulator against a
+  local fixture server with made-up chats (`cargo test ui_fixture_server`). Pick a simulator
+  with `SIM_UDID=…`, otherwise the first available iPhone is used. Screenshots go to
+  `/tmp/myagents-uitest-local`.
+- `./ios/tools/device-prepare.sh` — prepare a signed copy for a real iPhone and open it in
+  Xcode; then pick the phone and press Run.
+- `./ios/tools/make-fixtures.sh` — refresh the JSON fixtures in `MyAgentsTests/Fixtures`
+  after changing the server protocol.
+- `./ios/tools/keep-awake.sh` — keep the Mac awake for 8 hours during long runs.
+
+`ios/design-prototype/` is a clickable HTML mockup of the app used during design; open
+`index.html` in a browser.

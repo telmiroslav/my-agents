@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "api": {"disabled": false, "headers": {"Authorization": "Bearer fake-secret-5"}, "serverUrl": "https://example.com/mcp"},
+    "e2": {"args": ["-x"], "command": "/bin/false", "disabled": true, "env": {"TOKEN": "fake-secret-6"}},
+    "fs": {"args": ["-y", "@modelcontextprotocol/server-filesystem", "/work"], "command": "npx", "disabled": false}
+  }
+}

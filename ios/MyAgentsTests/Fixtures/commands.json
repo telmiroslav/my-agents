@@ -1,0 +1,12 @@
+{
+    "commands": [
+        {
+            "description": "Проверить изменения",
+            "name": "review"
+        },
+        {
+            "description": "Работа с WhatsApp",
+            "name": "whatsapp"
+        }
+    ]
+}

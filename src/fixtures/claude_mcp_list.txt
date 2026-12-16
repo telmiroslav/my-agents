@@ -1,0 +1,10 @@
+Checking MCP server health…
+
+claude.ai Claude Docs: https://api.anthropic.com/v1/pages/mcp - ✔ Connected
+plugin:cloudflare:cloudflare: https://mcp.cloudflare.com/mcp (HTTP) - ! Needs authentication
+whatsapp: uv --directory /home/user/mcp/whatsapp-mcp-server run main.py - ✔ Connected
+scr: /home/user/mcp/.venv/bin/python /home/user/mcp/server.py - - Not checked (folder not trusted; run `claude` here)
+telegram: http://127.0.0.1:8765/mcp (HTTP) - ✔ Connected
+badhttp: http://127.0.0.1:9/mcp (HTTP) - ✘ Failed to connect — ECONNREFUSED: Unable to connect. Is the computer able to access the url?
+sse1: http://127.0.0.1:9/sse (SSE) - ✘ Failed to connect — SSE error: ECONNREFUSED: Unable to connect. Is the computer able to access the url?
+off: /bin/true - ⏸ Pending approval

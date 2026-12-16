@@ -1,0 +1,23 @@
+{
+    "clis": [
+        {
+            "name": "Claude Code",
+            "path": null,
+            "provider": "claude"
+        },
+        {
+            "name": "Codex CLI",
+            "path": "/usr/lib/chatgpt/resources/codex",
+            "provider": "codex"
+        },
+        {
+            "name": "Antigravity CLI",
+            "path": null,
+            "provider": "gemini"
+        }
+    ],
+    "config_file": "/tmp/myagents-fixture-18788/my-agents/config.json",
+    "data_dir": "/tmp/myagents-fixture-18788/my-agents",
+    "scratch_dir": "/tmp/myagents-fixture-18788/my-agents/no-folder",
+    "version": "0.2.0"
+}

@@ -1,0 +1,9 @@
+{
+  "numStartups": 3,
+  "mcpServers": {
+    "whatsapp": {"type": "stdio", "command": "uv", "args": ["--directory", "/home/user/mcp/whatsapp-mcp-server", "run", "main.py"], "env": {"WA_TOKEN": "fake-secret-1"}},
+    "telegram": {"type": "http", "url": "http://127.0.0.1:8765/mcp", "headers": {"Authorization": "Bearer fake-secret-2"}},
+    "legacy": {"command": "/bin/cat"},
+    "sse1": {"type": "sse", "url": "http://127.0.0.1:9/sse"}
+  }
+}

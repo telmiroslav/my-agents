@@ -1,0 +1,4 @@
+NAME  TYPE   STATUS    COMMAND/URL
+api   http   enabled   https://example.com/mcp
+e2    stdio  disabled  /bin/false -x
+fs    stdio  enabled   npx -y @modelcontextprotocol/server-filesystem /work

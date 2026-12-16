@@ -1,0 +1,5 @@
+{"installed": [
+  {"pluginId": "documents@openai-primary-runtime", "name": "documents", "marketplaceName": "openai-primary-runtime", "version": "26.1110.11613", "installed": true, "enabled": true,
+   "source": {"source": "local", "path": "/home/user/.cache/x/"}, "installPolicy": "AVAILABLE", "authPolicy": "ON_USE"},
+  {"pluginId": "browser@openai-bundled", "name": "browser", "marketplaceName": "openai-bundled", "version": null, "installed": true, "enabled": false}
+], "available": []}

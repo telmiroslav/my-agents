@@ -1,0 +1,81 @@
+{
+    "id": "approve",
+    "folder": "/tmp/myagents-fixture-18788/projects/site",
+    "title": "Деплой сайта",
+    "provider": "claude",
+    "model": "opus",
+    "effort": "high",
+    "mode": "Ask",
+    "ultra": false,
+    "fast": false,
+    "running": true,
+    "can_steer": false,
+    "interrupt_for_queue": false,
+    "context": [
+        42000,
+        200000
+    ],
+    "messages": [
+        {
+            "kind": "User",
+            "text": "Выкати сайт",
+            "files": [],
+            "at": "2026-12-16T08:09:17.062495413Z",
+            "uuid": "uuid-1"
+        },
+        {
+            "kind": "Assistant",
+            "account": "c1",
+            "provider": "claude",
+            "model": "Opus",
+            "effort": "high",
+            "parts": [
+                {
+                    "t": "Text",
+                    "key": "t",
+                    "text": "Готовлю выкладку."
+                }
+            ],
+            "at": "2026-12-16T08:10:17.062495413Z",
+            "done": false,
+            "error": null
+        }
+    ],
+    "queue": [
+        {
+            "id": "q1",
+            "text": "Потом проверь главную",
+            "files": [],
+            "at": "2026-12-16T08:12:17.062495413Z"
+        }
+    ],
+    "approvals": [
+        {
+            "index": 0,
+            "title": "Bash",
+            "detail": "npm run deploy",
+            "description": "Выложить сайт на сервер",
+            "options": [
+                {
+                    "id": "allow",
+                    "label": "Разрешить",
+                    "kind": "allow"
+                },
+                {
+                    "id": "always",
+                    "label": "Всегда в этом чате",
+                    "kind": "allow_always"
+                },
+                {
+                    "id": "deny",
+                    "label": "Отклонить",
+                    "kind": "deny"
+                }
+            ]
+        }
+    ],
+    "asks": [],
+    "native_mode": "Ask",
+    "reply_chips": [],
+    "reply_options": null
+}

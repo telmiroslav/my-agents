@@ -1,0 +1,63 @@
+{
+    "id": "options",
+    "folder": "/tmp/myagents-fixture-18788/scratch/options",
+    "title": "План релиза",
+    "provider": "claude",
+    "model": "opus",
+    "effort": "high",
+    "mode": "Ask",
+    "ultra": false,
+    "fast": false,
+    "running": false,
+    "can_steer": false,
+    "interrupt_for_queue": false,
+    "context": [
+        42000,
+        200000
+    ],
+    "messages": [
+        {
+            "kind": "User",
+            "text": "Когда выпускаем?",
+            "files": [],
+            "at": "2026-12-16T07:41:17.062495413Z",
+            "uuid": "uuid-1"
+        },
+        {
+            "kind": "Assistant",
+            "account": "c1",
+            "provider": "claude",
+            "model": "Opus",
+            "effort": "high",
+            "parts": [
+                {
+                    "t": "Text",
+                    "key": "t",
+                    "text": "Есть два пути.\n\nЧто выбираем?\n\n- Сегодня вечером\n- Завтра утром"
+                }
+            ],
+            "at": "2026-12-16T07:42:17.062495413Z",
+            "done": true,
+            "error": null
+        }
+    ],
+    "queue": [],
+    "approvals": [],
+    "asks": [],
+    "native_mode": "Ask",
+    "reply_chips": [],
+    "reply_options": {
+        "question": "Что выбираем?",
+        "options": [
+            {
+                "value": "Сегодня вечером",
+                "note": ""
+            },
+            {
+                "value": "Завтра утром",
+                "note": ""
+            }
+        ],
+        "keep_lines": 1
+    }
+}

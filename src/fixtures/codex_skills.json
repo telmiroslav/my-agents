@@ -1,0 +1,3 @@
+{"data": [{"cwd": "/x", "errors": [], "skills": [
+ {"name": "imagegen", "path": "/s/imagegen/SKILL.md", "enabled": true, "description": "Gen images", "scope": "user"},
+ {"name": "off", "path": "/s/off/SKILL.md", "enabled": false, "description": "x", "scope": "user"}]}]}

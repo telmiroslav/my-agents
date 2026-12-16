@@ -1,0 +1,59 @@
+{
+    "id": "ask",
+    "folder": "/tmp/myagents-fixture-18788/scratch/ask",
+    "title": "Выбор цвета",
+    "provider": "claude",
+    "model": "opus",
+    "effort": "high",
+    "mode": "Ask",
+    "ultra": false,
+    "fast": false,
+    "running": false,
+    "can_steer": false,
+    "interrupt_for_queue": false,
+    "context": [
+        42000,
+        200000
+    ],
+    "messages": [
+        {
+            "kind": "User",
+            "text": "Перекрась кнопку",
+            "files": [],
+            "at": "2026-12-16T08:04:17.062495413Z",
+            "uuid": "uuid-1"
+        }
+    ],
+    "queue": [],
+    "approvals": [],
+    "asks": [
+        {
+            "index": 0,
+            "title": "Вопрос",
+            "detail": "",
+            "questions": [
+                {
+                    "id": "color",
+                    "header": "Цвет",
+                    "question": "Какой цвет кнопки?",
+                    "options": [
+                        {
+                            "label": "Синий",
+                            "description": "Как в макете"
+                        },
+                        {
+                            "label": "Зелёный",
+                            "description": ""
+                        }
+                    ],
+                    "multi": false,
+                    "other": true,
+                    "secret": false
+                }
+            ]
+        }
+    ],
+    "native_mode": "Ask",
+    "reply_chips": [],
+    "reply_options": null
+}

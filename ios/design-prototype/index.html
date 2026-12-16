@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="theme-color" content="#1b1b19" />
+<link rel="icon" href="img/logo.svg" />
+<link rel="apple-touch-icon" href="img/logo.svg" />
+<title>My Agents</title>
+<link rel="stylesheet" href="app.css" />
+</head>
+<body>
+<div id="stage">
+  <div id="device">
+    <div class="statusbar"><span id="clock">9:41</span>
+      <span class="r">
+        <svg class="ico sm" viewBox="0 0 24 24" style="stroke-width:2.6"><path d="M4 18v-3M9 18v-6M14 18V9M19 18V5"/></svg>
+        <div class="sb-batt"><i></i></div>
+      </span>
+    </div>
+    <div class="island"></div>
+    <div id="app"></div>
+    <div id="scrim"></div>
+    <aside id="sidebar"></aside>
+    <div id="pages"></div>
+    <div id="sheet-wrap"><div id="sheet-bg"></div></div>
+    <div id="pair" class="full"></div>
+    <div id="lock" class="full"></div>
+    <div id="dlg-wrap"></div>
+    <div id="toast"></div>
+    <div class="homebar"></div>
+  </div>
+</div>
+<input id="f-img" type="file" accept="image/*" multiple hidden />
+<input id="f-cam" type="file" accept="image/*" capture="environment" hidden />
+<input id="f-any" type="file" multiple hidden />
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{"data": [
+ {"name": "node_repl", "authStatus": "unsupported", "runtimeStatus": null, "toolsError": null, "httpOrigin": null, "pluginId": null, "tools": {"a": {}, "b": {}}},
+ {"name": "codex_app", "authStatus": "unsupported", "runtimeStatus": null, "toolsError": null, "httpOrigin": null, "pluginId": "codex-app-tools@openai-bundled", "tools": {}},
+ {"name": "docs", "authStatus": "notLoggedIn", "runtimeStatus": null, "toolsError": "auth required", "httpOrigin": "https://developers.openai.com", "pluginId": null, "tools": {}},
+ {"name": "codex_apps", "authStatus": "bearerToken", "runtimeStatus": null, "toolsError": null, "httpOrigin": "https://chatgpt.com", "pluginId": null, "tools": {"x": {}}}
+]}

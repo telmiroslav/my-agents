@@ -1,0 +1,6 @@
+[
+  {"id": "cloudflare@cloudflare", "version": "1.0.4", "scope": "user", "enabled": true, "installPath": "/home/user/.claude/plugins/cache/cloudflare/cloudflare/1.0.4",
+   "mcpServers": {"cloudflare": {"type": "http", "url": "https://mcp.cloudflare.com/mcp"}}, "mcpServerNamespace": "cloudflare", "projectEnabled": false},
+  {"id": "usage-limits@inline", "version": "0.1.1", "scope": "session", "enabled": true, "installPath": "/home/user/.claude/mods/usage-limits"},
+  {"id": "cc-plugin-privacy@builtin", "version": "unknown", "scope": "user", "enabled": false, "hasUserConfig": true, "displayName": "Privacy", "summary": "Blocks your email as a client ID", "category": "security", "defaultEnabled": true}
+]

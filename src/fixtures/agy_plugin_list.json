@@ -1,0 +1,5 @@
+[
+  {"name": "cloudflare", "enabled": true, "version": "1.0.4", "source": "antigravity", "path": "/home/user/.gemini/config/plugins/cloudflare",
+   "skills": ["agents-sdk", "basin", "cf-cli"], "rules": ["workers.mdc"], "mcpServers": ["cloudflare"]},
+  {"name": "tiny", "enabled": false, "version": "0.1.0", "source": "local", "path": "/x", "skills": [], "rules": [], "mcpServers": []}
+]

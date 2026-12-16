@@ -1,0 +1,390 @@
+{
+    "server_name": "Тестовый ПК",
+    "tree": [
+        {
+            "id": "g-work",
+            "name": "Работа",
+            "path": null,
+            "chats": [],
+            "children": [
+                {
+                    "id": "f-agents",
+                    "name": "my-agents",
+                    "path": "/tmp/myagents-fixture-18788/projects/my-agents",
+                    "chats": [
+                        {
+                            "id": "demo",
+                            "folder": "/tmp/myagents-fixture-18788/projects/my-agents",
+                            "title": "Разбор проекта",
+                            "updated_at": "2026-12-16T08:07:17.225444692Z",
+                            "provider": "claude",
+                            "running": false,
+                            "pending_approvals": 0,
+                            "pending_asks": 0,
+                            "titling": false
+                        },
+                        {
+                            "id": "long",
+                            "folder": "/tmp/myagents-fixture-18788/projects/my-agents",
+                            "title": "Длинная переписка",
+                            "updated_at": "2026-12-13T13:32:17.225589182Z",
+                            "provider": "claude",
+                            "running": false,
+                            "pending_approvals": 0,
+                            "pending_asks": 0,
+                            "titling": false
+                        }
+                    ],
+                    "children": []
+                },
+                {
+                    "id": "f-site",
+                    "name": "site",
+                    "path": "/tmp/myagents-fixture-18788/projects/site",
+                    "chats": [
+                        {
+                            "id": "approve",
+                            "folder": "/tmp/myagents-fixture-18788/projects/site",
+                            "title": "Деплой сайта",
+                            "updated_at": "2026-12-16T08:10:17.225491329Z",
+                            "provider": "claude",
+                            "running": true,
+                            "pending_approvals": 1,
+                            "pending_asks": 0,
+                            "titling": false
+                        }
+                    ],
+                    "children": []
+                }
+            ]
+        }
+    ],
+    "no_folder_chats": [
+        {
+            "id": "ask",
+            "folder": "/tmp/myagents-fixture-18788/scratch/ask",
+            "title": "Выбор цвета",
+            "updated_at": "2026-12-16T08:04:17.225499634Z",
+            "provider": "claude",
+            "running": false,
+            "pending_approvals": 0,
+            "pending_asks": 1,
+            "titling": false
+        },
+        {
+            "id": "chips",
+            "folder": "/tmp/myagents-fixture-18788/scratch/chips",
+            "title": "Прогон тестов",
+            "updated_at": "2026-12-16T08:00:17.225505235Z",
+            "provider": "claude",
+            "running": false,
+            "pending_approvals": 0,
+            "pending_asks": 0,
+            "titling": false
+        },
+        {
+            "id": "options",
+            "folder": "/tmp/myagents-fixture-18788/scratch/options",
+            "title": "План релиза",
+            "updated_at": "2026-12-16T07:42:17.225511326Z",
+            "provider": "claude",
+            "running": false,
+            "pending_approvals": 0,
+            "pending_asks": 0,
+            "titling": false
+        }
+    ],
+    "pinned": [
+        {
+            "id": "demo",
+            "folder": "/tmp/myagents-fixture-18788/projects/my-agents",
+            "title": "Разбор проекта",
+            "updated_at": "2026-12-16T08:07:17.225444692Z",
+            "provider": "claude",
+            "running": false,
+            "pending_approvals": 0,
+            "pending_asks": 0,
+            "titling": false
+        }
+    ],
+    "open_chat": null,
+    "pick": {
+        "provider": "claude",
+        "model": "opus",
+        "effort": "high",
+        "mode": "Ask",
+        "ultra": false,
+        "fast": false
+    },
+    "catalogs": {
+        "codex": [
+            {
+                "id": "gpt",
+                "name": "GPT",
+                "description": "Модель Codex",
+                "efforts": [
+                    "low",
+                    "medium",
+                    "high"
+                ],
+                "default_effort": "medium",
+                "fast": true
+            }
+        ],
+        "claude": [
+            {
+                "id": "opus",
+                "name": "Opus",
+                "description": "Самая сильная модель",
+                "efforts": [
+                    "low",
+                    "medium",
+                    "high"
+                ],
+                "default_effort": "medium",
+                "fast": false
+            },
+            {
+                "id": "sonnet",
+                "name": "Sonnet",
+                "description": "Быстрая на каждый день",
+                "efforts": [
+                    "low",
+                    "medium",
+                    "high"
+                ],
+                "default_effort": "medium",
+                "fast": false
+            },
+            {
+                "id": "opus-old",
+                "name": "Opus (прошлая)",
+                "description": "",
+                "efforts": [
+                    "low",
+                    "medium",
+                    "high"
+                ],
+                "default_effort": "medium",
+                "fast": false
+            }
+        ],
+        "gemini": [
+            {
+                "id": "gemini-pro",
+                "name": "Gemini Pro",
+                "description": "",
+                "efforts": [
+                    "low",
+                    "medium",
+                    "high"
+                ],
+                "default_effort": "medium",
+                "fast": false
+            }
+        ]
+    },
+    "limits": [
+        {
+            "provider": "claude",
+            "accounts": [
+                {
+                    "id": "c1",
+                    "label": "Claude 1",
+                    "logged_in": true,
+                    "who": "tester@example.com",
+                    "plan": "Max",
+                    "exhausted": true,
+                    "exhausted_third_party": true,
+                    "limits": [
+                        {
+                            "label": "5 часов",
+                            "used_pct": 100.0,
+                            "resets_at": "2026-12-16T11:12:17.227350736Z"
+                        },
+                        {
+                            "label": "Неделя",
+                            "used_pct": 50.0,
+                            "resets_at": "2026-12-16T11:12:17.227354584Z"
+                        }
+                    ]
+                },
+                {
+                    "id": "c2",
+                    "label": "Claude 2",
+                    "logged_in": true,
+                    "who": "tester@example.com",
+                    "plan": "Max",
+                    "exhausted": false,
+                    "exhausted_third_party": false,
+                    "limits": [
+                        {
+                            "label": "5 часов",
+                            "used_pct": 30.0,
+                            "resets_at": "2026-12-16T11:12:17.227355405Z"
+                        },
+                        {
+                            "label": "Неделя",
+                            "used_pct": 15.0,
+                            "resets_at": "2026-12-16T11:12:17.227355676Z"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "provider": "codex",
+            "accounts": [
+                {
+                    "id": "x1",
+                    "label": "GPT 1",
+                    "logged_in": true,
+                    "who": "tester@example.com",
+                    "plan": "Max",
+                    "exhausted": false,
+                    "exhausted_third_party": false,
+                    "limits": [
+                        {
+                            "label": "5 часов",
+                            "used_pct": 70.0,
+                            "resets_at": "2026-12-16T11:12:17.227356357Z"
+                        },
+                        {
+                            "label": "Неделя",
+                            "used_pct": 35.0,
+                            "resets_at": "2026-12-16T11:12:17.227356617Z"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "provider": "gemini",
+            "accounts": [
+                {
+                    "id": "g1",
+                    "label": "Gemini 1",
+                    "logged_in": true,
+                    "who": "tester@example.com",
+                    "plan": "Max",
+                    "exhausted": false,
+                    "exhausted_third_party": false,
+                    "limits": [
+                        {
+                            "label": "5 часов",
+                            "used_pct": 10.0,
+                            "resets_at": "2026-12-16T11:12:17.227357259Z"
+                        },
+                        {
+                            "label": "Неделя",
+                            "used_pct": 5.0,
+                            "resets_at": "2026-12-16T11:12:17.227357529Z"
+                        }
+                    ]
+                }
+            ]
+        }
+    ],
+    "new_chat_pick": {
+        "provider": "claude",
+        "model": "opus",
+        "effort": "high",
+        "mode": "Ask",
+        "ultra": false,
+        "fast": false
+    },
+    "modes": {
+        "claude": {
+            "default": "Ask",
+            "options": [
+                {
+                    "id": "Ask",
+                    "label": "Спрашивать",
+                    "hint": "Claude Code (default): спрашивать перед правками файлов и командами"
+                },
+                {
+                    "id": "Edits",
+                    "label": "Правки сам",
+                    "hint": "Claude Code (acceptEdits): правки файлов без вопросов, команды по запросу"
+                },
+                {
+                    "id": "Auto",
+                    "label": "Авто",
+                    "hint": "Claude Code (auto): классификатор одобряет безопасное и спрашивает о рискованном"
+                },
+                {
+                    "id": "Plan",
+                    "label": "План",
+                    "hint": "Claude Code (plan): только разобраться и составить план, ничего не меняя"
+                },
+                {
+                    "id": "Bypass",
+                    "label": "Без вопросов",
+                    "hint": "Claude Code (bypassPermissions): выполнять все действия и MCP без подтверждений"
+                }
+            ]
+        },
+        "codex": {
+            "default": "CodexWorkspace",
+            "options": [
+                {
+                    "id": "CodexWorkspace",
+                    "label": "Рабочая папка",
+                    "hint": "Codex (workspace-write · on-request): правки в папке, спрашивает про сеть, выход наружу и MCP"
+                },
+                {
+                    "id": "CodexApproveForMe",
+                    "label": "Авто-проверка",
+                    "hint": "Codex (--approve-for-me · auto_review): авто-ревьюер одобряет безопасные команды, сеть и MCP"
+                },
+                {
+                    "id": "CodexFullAccess",
+                    "label": "Полный доступ",
+                    "hint": "Codex (danger-full-access): полный доступ без песочницы с авто-проверкой MCP"
+                },
+                {
+                    "id": "CodexReadOnly",
+                    "label": "Только чтение",
+                    "hint": "Codex (read-only): только чтение и анализ, без изменений файлов"
+                }
+            ]
+        },
+        "gemini": {
+            "default": "Ask",
+            "options": [
+                {
+                    "id": "Ask",
+                    "label": "Запрос проверки",
+                    "hint": "Antigravity (default): спрашивать перед правками, командами и инструментами"
+                },
+                {
+                    "id": "Edits",
+                    "label": "Принимать правки",
+                    "hint": "Antigravity (accept-edits): правки файлов в папке без вопросов, команды и MCP по запросу"
+                },
+                {
+                    "id": "Auto",
+                    "label": "Авто (песочница)",
+                    "hint": "Antigravity (auto + --sandbox): безопасные правки и команды в песочнице; риск и внешние MCP по запросу"
+                },
+                {
+                    "id": "Plan",
+                    "label": "Планирование",
+                    "hint": "Antigravity (plan): только изучить проект и составить план без изменений"
+                },
+                {
+                    "id": "Bypass",
+                    "label": "Всегда разрешать",
+                    "hint": "Antigravity (--dangerously-skip-permissions): выполнять правки, команды и все MCP без вопросов"
+                }
+            ]
+        }
+    },
+    "catalog_main": {
+        "claude": [
+            "opus",
+            "sonnet"
+        ]
+    },
+    "prompt_suggestions": true
+}

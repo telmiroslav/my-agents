@@ -1,0 +1,11 @@
+[
+ {"name": "node_repl", "enabled": true, "disabled_reason": null,
+  "transport": {"type": "stdio", "command": "/usr/lib/node_repl", "args": ["--x"], "env": {"NODE_PATH": "fake-secret-3"}, "env_vars": ["HOME"], "cwd": null},
+  "startup_timeout_sec": 120.0, "tool_timeout_sec": null, "auth_status": "unsupported"},
+ {"name": "codex_app", "enabled": false, "disabled_reason": null,
+  "transport": {"type": "stdio", "command": "/opt/launch", "args": ["./server.mjs"], "env": null, "env_vars": [], "cwd": "/opt"},
+  "startup_timeout_sec": 10.0, "tool_timeout_sec": 3600.0, "auth_status": "unsupported"},
+ {"name": "docs", "enabled": true, "disabled_reason": null,
+  "transport": {"type": "streamable_http", "url": "https://developers.openai.com/mcp?key=fake-secret-4", "bearer_token_env_var": "DOCS_TOKEN", "http_headers": null, "env_http_headers": null, "http_headers_helper": null},
+  "startup_timeout_sec": null, "tool_timeout_sec": null, "auth_status": "not_logged_in"}
+]

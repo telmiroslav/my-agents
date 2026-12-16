@@ -1,0 +1,14 @@
+/target
+.my-agents/
+
+# Ключи и локальные секреты
+*.p8
+.env
+.env.*
+
+# macOS / Xcode
+.DS_Store
+xcuserdata/
+DerivedData/
+.build-ios/
+*.xcresult
