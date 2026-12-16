@@ -62,9 +62,11 @@ tunnel_pid=$!
 "$MYAGENTS_ROOT/ios/tools/mac-build.sh"
 
 set +e
-"${MAC_SSH[@]}" "$MAC_HOST" bash -s -- "$SIM_UDID" "$MAC_DIR" "$PORT" "$@" <<'REMOTE'
+# ssh склеивает аргументы в одну строку, и пустой аргумент пропал бы: вместо пустого — `auto`.
+"${MAC_SSH[@]}" "$MAC_HOST" bash -s -- "${SIM_UDID:-auto}" "$MAC_DIR" "$PORT" "$@" <<'REMOTE'
 set -uo pipefail
 udid="$1"
+[ "$udid" = auto ] && udid=""
 cd ~/Developer/"$2"
 port="$3"
 shift 3

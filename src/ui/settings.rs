@@ -1096,7 +1096,7 @@ impl App {
         page_title(
             ui,
             t("Телефон и уведомления", "Remote & notifications"),
-            t("Уведомления на Linux-десктоп, встроенный сервер для iPhone (Tailscale / Wi-Fi) и прямые push-уведомления Apple APNs.", "Linux desktop notifications, built-in server for iPhone (Tailscale / Wi-Fi), and direct Apple APNs pushes."),
+            t("Уведомления на Linux-десктоп, встроенный сервер для iPhone (Wi-Fi или туннель, со сквозным шифрованием) и прямые push-уведомления Apple APNs.", "Linux desktop notifications, built-in server for iPhone (Wi-Fi or tunnel, end-to-end encrypted), and direct Apple APNs pushes."),
             |_| {},
         );
 
@@ -1127,8 +1127,6 @@ impl App {
         if self.settings.remote.port_text.is_empty() {
             self.settings.remote.port_text = self.cfg.remote.port.to_string();
         }
-        let (_, hosts) = self.detected_remote_hosts();
-        let base_url = self.remote_base_url();
 
         card(ui, |ui| {
             Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
@@ -1152,7 +1150,10 @@ impl App {
                     ui,
                     "",
                     t("Включить сервер удалённого доступа", "Enable Remote Control server"),
-                    t("Доступ с iPhone из любой сети через встроенный туннель (без VPN и доп. приложений). Подключение по QR-коду.", "Access from iPhone from any network via built-in tunnel (no VPN or extra apps). Pair via QR code."),
+                    t(
+                        "Дома iPhone подключается напрямую по Wi-Fi, вне дома — через встроенный туннель. Всё шифруется ключами этого ПК и телефона: ни Cloudflare, ни сеть ничего не видят.",
+                        "At home the iPhone connects directly over Wi-Fi, elsewhere through the built-in tunnel. Everything is encrypted with keys of this PC and the phone: neither Cloudflare nor the network can read it.",
+                    ),
                     &mut enabled,
                 )
                 .changed()
@@ -1165,40 +1166,32 @@ impl App {
                         self.stop_remote();
                     }
                 }
-                ui.add_space(6.0);
-                let mut tunnel_on = self.cfg.remote.tunnel;
-                if switch_row(
-                    ui,
-                    "",
-                    t("Встроенный интернет-туннель", "Built-in internet tunnel"),
-                    t("Автоматически поднимается при запуске my-agents и выключается при закрытии. Работает с мобильного интернета.", "Starts automatically when my-agents launches and closes on exit. Works over cellular."),
-                    &mut tunnel_on,
-                )
-                .changed()
-                {
-                    self.cfg.remote.tunnel = tunnel_on;
-                    self.save_cfg();
-                    if self.cfg.remote.enabled {
-                        self.start_remote();
-                    }
-                }
                 if let Some(srv) = self.remote.as_ref() {
                     let tstatus = srv.tunnel_status();
-                    if tstatus != crate::remote::tunnel::TunnelStatus::Off {
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            let (col, text) = match tstatus {
-                                crate::remote::tunnel::TunnelStatus::Downloading => (WARN, t("Загрузка встроенного туннеля...", "Downloading built-in tunnel...").into()),
-                                crate::remote::tunnel::TunnelStatus::Starting => (WARN, t("Подключение встроенного туннеля...", "Connecting built-in tunnel...").into()),
-                                crate::remote::tunnel::TunnelStatus::Ready(ref u) => (OK, format!("{} {u}", t("Туннель активен:", "Tunnel active:"))),
-                                crate::remote::tunnel::TunnelStatus::Error(ref e) => (BAD, format!("{} {e}", t("Ошибка туннеля:", "Tunnel error:"))),
-                                crate::remote::tunnel::TunnelStatus::Off => (FAINT, String::new()),
-                            };
-                            let (dr, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), Sense::hover());
-                            ui.painter().circle_filled(dr.center(), 3.5, col);
-                            ui.label(RichText::new(text).size(12.0).color(col));
-                        });
-                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let (col, text) = match tstatus {
+                            crate::remote::tunnel::TunnelStatus::Downloading => (WARN, t("Загрузка встроенного туннеля...", "Downloading built-in tunnel...").into()),
+                            crate::remote::tunnel::TunnelStatus::Starting => (WARN, t("Подключение встроенного туннеля...", "Connecting built-in tunnel...").into()),
+                            crate::remote::tunnel::TunnelStatus::Ready(ref u) => (OK, format!("{} {u}", t("Туннель активен:", "Tunnel active:"))),
+                            crate::remote::tunnel::TunnelStatus::Error(ref e) => (BAD, format!("{} {e}", t("Ошибка туннеля:", "Tunnel error:"))),
+                            crate::remote::tunnel::TunnelStatus::Off => (FAINT, t("Туннель выключен", "Tunnel is off").into()),
+                        };
+                        let (dr, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), Sense::hover());
+                        ui.painter().circle_filled(dr.center(), 3.5, col);
+                        ui.label(RichText::new(text).size(12.0).color(col));
+                    });
+                    let lan = crate::remote::detect_lan_hosts(srv.local_addr().port());
+                    ui.horizontal(|ui| {
+                        let (col, text) = if lan.is_empty() {
+                            (FAINT, t("В локальной сети: адрес не найден", "Local network: no address found").to_string())
+                        } else {
+                            (OK, format!("{} {}", t("В локальной сети:", "Local network:"), lan.join(", ")))
+                        };
+                        let (dr, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), Sense::hover());
+                        ui.painter().circle_filled(dr.center(), 3.5, col);
+                        ui.label(RichText::new(text).size(12.0).color(col));
+                    });
                 }
                 ui.add_space(8.0);
                 let mut need_restart = false;
@@ -1216,27 +1209,7 @@ impl App {
                             self.settings.remote.port_text = self.cfg.remote.port.to_string();
                         }
                     }
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(t("Адрес для QR:", "QR address:")).size(13.0).color(TEXT2));
-                    let placeholder = format!("{} ({base_url})", t("Авто", "Auto"));
-                    if ui.add(egui::TextEdit::singleline(&mut self.cfg.remote.public_url).hint_text(placeholder).desired_width(260.0)).lost_focus() {
-                        self.save_cfg();
-                    }
                 });
-                if !hosts.is_empty() {
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(t("Найденные адреса:", "Detected addresses:")).size(11.5).color(FAINT));
-                        for (label, ip) in &hosts {
-                            let url = format!("http://{ip}:{}", self.cfg.remote.port);
-                            let active = self.cfg.remote.public_url.trim() == url;
-                            if option_button(ui, &format!("{label}: {ip}"), active).clicked() {
-                                self.cfg.remote.public_url = if active { String::new() } else { url };
-                                self.save_cfg();
-                            }
-                        }
-                    });
-                }
                 if need_restart && self.cfg.remote.enabled {
                     self.start_remote();
                 }
@@ -1247,7 +1220,7 @@ impl App {
                     let active_pair = self.remote.as_ref().and_then(|s| s.active_pairing());
                     match active_pair {
                         Some(sess) => {
-                            let uri = crate::remote::pairing_uri(&base_url, &sess.code);
+                            let uri = self.remote.as_ref().map(|s| s.pairing_link(&sess)).unwrap_or_default();
                             let secs = (sess.expires_at - chrono::Utc::now()).num_seconds().max(0);
                             ui.horizontal_top(|ui| {
                                 if let Some(qr) = crate::remote::qr::encode(uri.as_bytes()) {
@@ -1257,14 +1230,14 @@ impl App {
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new(t("Отсканируй в приложении My Agents на iPhone", "Scan in the My Agents iPhone app")).size(14.0).color(TEXT));
                                     ui.add_space(4.0);
-                                    ui.label(RichText::new(format!("{}: {base_url}", t("Адрес", "Address"))).monospace().size(12.5).color(TEXT2));
+                                    ui.label(RichText::new(t("В коде — ключ этого ПК: по нему телефон проверяет, что говорит именно с ним.", "The code carries this PC's key: the phone uses it to make sure it talks to this PC.")).size(12.0).color(TEXT2));
                                     ui.label(RichText::new(format!("{}: {}", t("Одноразовый код", "One-time code"), sess.code)).monospace().size(13.5).color(ACCENT));
                                     ui.label(RichText::new(format!("{} {}:{:02}", t("Код действует ещё", "Expires in"), secs / 60, secs % 60)).size(11.5).color(FAINT));
                                     ui.add_space(8.0);
                                     ui.horizontal(|ui| {
-                                        if soft_button(ui, &format!("{}  {}", icon::COPY, t("Копировать код", "Copy code"))).clicked() {
-                                            ui.ctx().copy_text(sess.code.clone());
-                                            self.toast(t("Код скопирован", "Code copied"));
+                                        if soft_button(ui, &format!("{}  {}", icon::COPY, t("Копировать ссылку", "Copy link"))).clicked() {
+                                            ui.ctx().copy_text(uri.clone());
+                                            self.toast(t("Ссылка скопирована", "Link copied"));
                                         }
                                         if soft_button(ui, t("Обновить", "Refresh")).clicked() {
                                             if let Some(srv) = self.remote.as_ref() {

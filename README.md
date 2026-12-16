@@ -39,11 +39,14 @@ dependencies.
 - Desktop notifications when an agent finishes, asks for permission or asks a question.
 
 **Remote access and iOS**
-- Built-in HTTP + WebSocket server (off by default). Pair a phone by scanning a QR code.
-- Reach it over LAN, [Tailscale](https://tailscale.com), or a built-in Cloudflare quick
-  tunnel that starts and stops with the app. The current tunnel address is encrypted with a
-  key only your devices know (ChaCha20-Poly1305) and published through
-  [ntfy.sh](https://ntfy.sh), so the phone reconnects after a restart without a new QR code.
+- Built-in server (off by default). Pair a phone once by scanning a QR code.
+- End-to-end encryption between the phone and the computer (X25519 + ChaCha20-Poly1305,
+  keys exchanged through the QR code): Cloudflare, your ISP and the local network see only
+  encrypted bytes.
+- At home the phone connects directly over Wi-Fi; elsewhere it goes through a built-in
+  Cloudflare quick tunnel that starts and stops with the app. The current tunnel address is
+  published encrypted through [ntfy.sh](https://ntfy.sh), so the phone reconnects after a
+  restart without a new QR code.
 - Optional push notifications through APNs with your own Apple Developer key.
 - iOS 17+ client: chats, approvals, questions, model picker, attachments, limits.
 
@@ -75,7 +78,7 @@ Where data lives:
 - Optional: `ffmpeg`/`ffprobe` (audio and video), `pdftoppm` (PDF previews),
   `wl-clipboard` (clipboard images), `notify-send` (notifications), `uv` or `python3`
   (dictation; a private venv is created on first use), `cloudflared` (downloaded
-  automatically if missing), `tailscale`, `curl` and `openssl` (APNs).
+  automatically if missing), `curl` and `openssl` (APNs).
 - **Settings → Browser** talks to an external Chromium bridge that is not part of this
   repository; point `MY_AGENTS_BROWSER_MCP_DIR` at its folder (default
   `~/.local/share/my-agents/browser-mcp`).
@@ -109,7 +112,7 @@ See [ios/README.md](ios/README.md) for building, signing, push notifications and
 ```
 src/            desktop app (Rust)
   proto/        drivers for claude / codex / agy
-  remote/       HTTP + WebSocket server, QR pairing, tunnel, APNs
+  remote/       end-to-end encrypted server, QR pairing, tunnel, APNs
   ui/           egui interface
 ios/            SwiftUI client, tests, XcodeGen spec, Mac build scripts
 assets/         icons and .desktop entry

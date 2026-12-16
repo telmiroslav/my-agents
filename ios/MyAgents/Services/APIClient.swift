@@ -12,7 +12,7 @@ enum APIError: LocalizedError {
         case .invalidURL:
             return L("Некорректный адрес сервера", "Invalid server address")
         case .unauthorized:
-            return L("Токен недействителен или устройство отвязано (401)", "The token is invalid or the device was unpaired (401)")
+            return L("Этот телефон отвязан на ПК: привяжите его заново по QR-коду", "This phone was unpaired on the computer: pair it again with the QR code")
         case let .serverError(statusCode, message):
             if message.isEmpty {
                 return L("Ошибка сервера (HTTP \(statusCode))", "Server error (HTTP \(statusCode))")
@@ -21,40 +21,36 @@ enum APIError: LocalizedError {
         case let .decodingError(error):
             return L("Ошибка разбора ответа: ", "Could not read the reply: ") + error.localizedDescription
         case let .networkError(error):
+            if let link = error as? LinkError {
+                return link.errorDescription
+            }
             return L("Ошибка сети: ", "Network error: ") + error.localizedDescription
         }
     }
 }
 
+/// Запросы к ПК. Это обычный HTTP, но идёт он только внутри зашифрованного соединения
+/// (`SecureLink`): по дороге не видно ни адресов, ни содержимого.
 final class APIClient {
-    private(set) var baseURL: String = ""
-    private(set) var token: String = ""
+    /// Через неё уходят все запросы; задаётся `AppStore` при запуске.
+    var link: SecureLink?
 
-    private let session: URLSession
-    /// Передача файлов: без общего лимита в минуту, большие видео идут долго.
-    private let transferSession: URLSession
+    private static let requestTimeout: TimeInterval = 20
+    /// Передача файлов: большие видео идут долго.
+    private static let transferTimeout: TimeInterval = 6 * 60 * 60
+    /// Адрес только для сборки пути и параметров запроса; наружу он не уходит.
+    private static let localBase = "http://my-agents"
+
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
     private let imageCache = NSCache<NSString, NSData>()
 
     init() {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 20
-        config.timeoutIntervalForResource = 90
-        self.session = URLSession(configuration: config)
-
-        let transfer = URLSessionConfiguration.default
-        transfer.timeoutIntervalForRequest = 120
-        transfer.timeoutIntervalForResource = 6 * 60 * 60
-        self.transferSession = URLSession(configuration: transfer)
-
         self.imageCache.totalCostLimit = 64 * 1024 * 1024
     }
 
-    func configure(baseURL: String, token: String) {
-        self.baseURL = Self.normalizeBaseURL(baseURL)
-        self.token = token
-        self.imageCache.removeAllObjects()
+    func resetCache() {
+        imageCache.removeAllObjects()
     }
 
     static func normalizeBaseURL(_ raw: String) -> String {
@@ -67,27 +63,17 @@ final class APIClient {
 
     // MARK: - Pairing & Health
 
-    func checkHealth(baseURL: String) async throws -> HealthResponse {
-        let normalized = Self.normalizeBaseURL(baseURL)
-        guard let url = URL(string: "\(normalized)/api/health") else {
-            throw APIError.invalidURL
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 8
+    /// Проверка связи по текущей дороге.
+    func checkHealth() async throws -> HealthResponse {
+        var request = try makeRequest(path: "/api/health", method: "GET")
+        request.timeoutInterval = 10
         return try await perform(request, decodeAs: HealthResponse.self)
     }
 
-    func pair(baseURL: String, code: String, deviceName: String) async throws -> PairResponse {
-        let normalized = Self.normalizeBaseURL(baseURL)
-        guard let url = URL(string: "\(normalized)/api/pair") else {
-            throw APIError.invalidURL
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    /// Привязка идёт уже внутри шифра: код по дороге не виден.
+    func pair(code: String, deviceName: String) async throws -> PairResponse {
         let body = PairRequest(code: code, deviceName: deviceName, platform: "ios")
-        request.httpBody = try encoder.encode(body)
+        let request = try makeJSONRequest(path: "/api/pair", body: body)
         return try await perform(request, decodeAs: PairResponse.self)
     }
 
@@ -230,7 +216,7 @@ final class APIClient {
 
     // MARK: - Files
 
-    /// Файл уходит потоком с диска: размер не ограничен памятью телефона.
+    /// Файл уходит потоком с диска кусками по 64 КБ: размер не ограничен памятью телефона.
     func uploadFile(at url: URL, filename: String) async throws -> UploadFileResponse {
         var request = try makeRequest(
             path: "/api/upload/raw",
@@ -238,16 +224,10 @@ final class APIClient {
             method: "POST"
         )
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value, size >= 0 {
-            request.setValue("\(size)", forHTTPHeaderField: "Content-Length")
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value else {
+            throw APIError.networkError(CocoaError(.fileReadNoSuchFile))
         }
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await transferSession.upload(for: request, fromFile: url)
-        } catch {
-            throw APIError.networkError(error)
-        }
+        let (data, response) = try await send(request, body: .file(url), contentLength: size, toFile: nil, timeout: Self.transferTimeout)
         try check(data: data, response: response)
         do {
             return try decoder.decode(UploadFileResponse.self, from: data)
@@ -271,25 +251,19 @@ final class APIClient {
     /// Скачивает файл во временную папку под его настоящим именем — для видео и «Поделиться».
     func downloadFile(path: String) async throws -> URL {
         let request = try fileRequest(path: path)
-        let temporary: URL
-        let response: URLResponse
-        do {
-            (temporary, response) = try await transferSession.download(for: request)
-        } catch {
-            throw APIError.networkError(error)
-        }
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("downloads", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = (path as NSString).lastPathComponent
+        let target = folder.appendingPathComponent(name.isEmpty ? "file" : name)
+        let (_, response) = try await send(request, body: .none, contentLength: 0, toFile: target, timeout: Self.transferTimeout)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            try? FileManager.default.removeItem(at: folder)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             if code == 401 { throw APIError.unauthorized }
             throw APIError.serverError(statusCode: code, message: "")
         }
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("downloads", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let name = (path as NSString).lastPathComponent
-        let target = folder.appendingPathComponent(name.isEmpty ? "file" : name)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try FileManager.default.moveItem(at: temporary, to: target)
         return target
     }
 
@@ -316,7 +290,7 @@ final class APIClient {
         queryItems: [URLQueryItem] = [],
         method: String
     ) throws -> URLRequest {
-        guard !baseURL.isEmpty, var components = URLComponents(string: "\(baseURL)\(path)") else {
+        guard var components = URLComponents(string: "\(Self.localBase)\(path)") else {
             throw APIError.invalidURL
         }
         if !queryItems.isEmpty {
@@ -329,9 +303,7 @@ final class APIClient {
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        if !token.isEmpty {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
+        request.timeoutInterval = Self.requestTimeout
         return request
     }
 
@@ -348,11 +320,51 @@ final class APIClient {
     }
 
     private func performRaw(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let body = request.httpBody ?? Data()
+        return try await send(
+            request,
+            body: body.isEmpty ? .none : .data(body),
+            contentLength: Int64(body.count),
+            toFile: nil,
+            timeout: request.timeoutInterval
+        )
+    }
+
+    /// Запрос в виде HTTP/1.1 уходит потоком в зашифрованное соединение; ответ собирается обратно
+    /// в `HTTPURLResponse`, поэтому разбор ответов не отличается от обычного HTTP.
+    private func send(
+        _ request: URLRequest,
+        body: RequestBody,
+        contentLength: Int64,
+        toFile: URL?,
+        timeout: TimeInterval
+    ) async throws -> (Data, URLResponse) {
+        guard let link, let url = request.url,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw APIError.invalidURL
+        }
+        var target = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
+        if let query = components.percentEncodedQuery, !query.isEmpty {
+            target += "?\(query)"
+        }
+        var head = "\(request.httpMethod ?? "GET") \(target) HTTP/1.1\r\nHost: my-agents\r\n"
+        for (key, value) in request.allHTTPHeaderFields ?? [:] {
+            let lower = key.lowercased()
+            if lower == "content-length" || lower == "host" { continue }
+            head += "\(key): \(value)\r\n"
+        }
+        head += "Content-Length: \(contentLength)\r\n\r\n"
+
+        let result: StreamResult
         do {
-            return try await session.data(for: request)
+            result = try await link.perform(head: Data(head.utf8), body: body, toFile: toFile, timeout: timeout)
         } catch {
             throw APIError.networkError(error)
         }
+        guard let response = HTTPURLResponse(url: url, statusCode: result.status, httpVersion: "HTTP/1.1", headerFields: result.headers) else {
+            throw APIError.serverError(statusCode: 0, message: L("Некорректный HTTP-ответ", "Invalid HTTP response"))
+        }
+        return (result.body, response)
     }
 
     private func check(data: Data, response: URLResponse) throws {

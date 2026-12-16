@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 import ImageIO
 import LocalAuthentication
@@ -35,6 +36,8 @@ final class AppStore: ObservableObject {
     @Published var expandedFolders: Set<String> = []
 
     @Published private(set) var wsState: WSConnectionState = .disconnected
+    /// Дорога до ПК сейчас: напрямую по Wi-Fi или через туннель.
+    @Published private(set) var route: LinkRoute?
     @Published private(set) var isLoadingState = false
     @Published private(set) var isLoadingChat = false
     @Published private(set) var isSending = false
@@ -138,11 +141,9 @@ final class AppStore: ObservableObject {
 
     let apiClient = APIClient()
     private let keychain = KeychainStore()
-    private let wsManager = WebSocketManager()
+    private let link = SecureLink()
 
     private var pendingDeepLinkChatId: String?
-    private var isRecoveringTunnel = false
-    private var lastTunnelRecovery: Date = .distantPast
     private var toastDismissTask: Task<Void, Never>?
 
     private static let faceIDDefaultsKey = "myagents.faceid.enabled"
@@ -200,32 +201,35 @@ final class AppStore: ObservableObject {
         // К своим методам и свойствам можно обращаться только после заполнения всех полей выше.
         self.isLocked = savedFaceID && keychain.loadCredentials() != nil
 
-        wsManager.onStateChange = { [weak self] state in
+        apiClient.link = link
+        link.onStateChange = { [weak self] state in
             self?.wsState = state
         }
-        wsManager.onMessage = { [weak self] msg in
+        link.onRouteChange = { [weak self] route in
+            self?.route = route
+        }
+        link.onMessage = { [weak self] msg in
             self?.handleWSMessage(msg)
         }
-        wsManager.onConnectionLost = { [weak self] in
-            guard let self else { return }
-            Task {
-                if await self.recoverTunnelURLIfNeeded() {
-                    await self.refreshState()
-                    await self.reloadActiveChat()
-                }
-            }
-        }
-        wsManager.onReconnect = { [weak self] in
+        link.onReconnect = { [weak self] in
             guard let self else { return }
             Task {
                 await self.refreshState()
                 await self.reloadActiveChat()
             }
         }
-
-        if let creds = keychain.loadCredentials() {
+        link.onEndpoints = { [weak self] endpoints in
+            guard let self, var creds = self.credentials else { return }
+            creds.lanHosts = endpoints.lanHosts
+            creds.tunnelURL = endpoints.tunnelURL
+            guard creds != self.credentials else { return }
             self.credentials = creds
-            self.apiClient.configure(baseURL: creds.serverURL, token: creds.token)
+            self.keychain.saveCredentials(creds)
+        }
+
+        if let creds = keychain.loadCredentials(), let keys = creds.linkKeys {
+            self.credentials = creds
+            link.configure(keys: keys, endpoints: creds.endpoints, discovery: creds.discovery)
             Task {
                 await startSession()
             }
@@ -334,30 +338,23 @@ final class AppStore: ObservableObject {
     }
 
     func checkServerConnection() async {
-        guard let url = credentials?.serverURL, !url.isEmpty else {
-            showToast(L("Адрес сервера не задан", "No server address"), systemImage: "exclamationmark.triangle", isError: true)
-            return
-        }
+        guard isPaired else { return }
         showToast(L("Проверяю…", "Checking…"), systemImage: "arrow.clockwise")
+        if wsState != .connected {
+            link.reconnectNow()
+        }
         let started = Date()
         do {
-            let res = try await apiClient.checkHealth(baseURL: url)
+            let res = try await apiClient.checkHealth()
             let ms = max(1, Int(Date().timeIntervalSince(started) * 1000))
+            let via = route == .lan ? L("напрямую по Wi-Fi", "directly over Wi-Fi") : L("через туннель", "through the tunnel")
             if res.ok {
-                showToast(L("Соединение в порядке · \(ms) мс", "Connection is fine · \(ms) ms"))
+                showToast(L("Соединение в порядке, \(via) · \(ms) мс", "Connection is fine, \(via) · \(ms) ms"))
             } else {
                 showToast(L("Сервер ответил ошибкой", "The server replied with an error"), systemImage: "exclamationmark.triangle", isError: true)
             }
         } catch {
-            if await recoverTunnelURLIfNeeded(force: true),
-               let newUrl = credentials?.serverURL,
-               let res = try? await apiClient.checkHealth(baseURL: newUrl),
-               res.ok {
-                showToast(L("Соединение восстановлено", "Connection restored"))
-                await refreshState()
-            } else {
-                showToast(L("Нет связи с ПК", "Cannot reach the computer"), systemImage: "wifi.exclamationmark", isError: true)
-            }
+            showToast(L("Нет связи с ПК", "Cannot reach the computer"), systemImage: "wifi.exclamationmark", isError: true)
         }
     }
 
@@ -368,9 +365,9 @@ final class AppStore: ObservableObject {
         case .active:
             if isPaired {
                 if wsState == .disconnected {
-                    wsManager.reconnectNow()
+                    link.reconnectNow()
                 } else {
-                    wsManager.verifyConnection()
+                    link.verifyConnection()
                 }
                 Task {
                     await refreshState()
@@ -447,31 +444,42 @@ final class AppStore: ObservableObject {
 
     // MARK: - Pairing & Session
 
-    func pair(baseURL: String, code: String) async throws {
-        let normalizedURL = APIClient.normalizeBaseURL(baseURL)
-        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedURL.isEmpty, !trimmedCode.isEmpty else {
-            throw APIError.invalidURL
+    /// Привязка по ссылке из QR-кода. Ключ телефона создаётся здесь и никуда не уходит:
+    /// ПК узнаёт только его открытую часть.
+    func pair(with pairing: PairingLink) async throws {
+        let phoneKey = Curve25519.KeyAgreement.PrivateKey()
+        let keys = LinkKeys(serverKey: pairing.serverKey, phoneKey: phoneKey)
+        link.disconnect()
+        link.configure(keys: keys, endpoints: LinkEndpoints(lanHosts: pairing.lanHosts, tunnelURL: pairing.tunnelURL), discovery: nil)
+        link.connect()
+
+        let response: PairResponse
+        do {
+            response = try await apiClient.pair(code: pairing.code, deviceName: UIDevice.current.name)
+        } catch {
+            link.disconnect()
+            // Если раньше телефон был привязан, возвращаемся к той связи.
+            if let creds = credentials, let old = creds.linkKeys {
+                link.configure(keys: old, endpoints: creds.endpoints, discovery: creds.discovery)
+                link.connect()
+            }
+            throw error
         }
 
-        let deviceName = UIDevice.current.name
-        let response = try await apiClient.pair(
-            baseURL: normalizedURL,
-            code: trimmedCode,
-            deviceName: deviceName
-        )
-
         let creds = StoredCredentials(
-            serverURL: normalizedURL,
-            token: response.token,
+            serverKey: pairing.serverKey,
+            phoneKey: phoneKey.rawRepresentation,
             deviceId: response.deviceId,
             serverName: response.serverName,
+            lanHosts: link.endpoints.lanHosts,
+            tunnelURL: link.endpoints.tunnelURL,
             discoveryTopic: response.discoveryTopic,
             discoveryKey: response.discoveryKey
         )
         keychain.saveCredentials(creds)
         credentials = creds
-        apiClient.configure(baseURL: creds.serverURL, token: creds.token)
+        link.updateDiscovery(creds.discovery)
+        apiClient.resetCache()
         isLocked = false
         errorMessage = nil
 
@@ -480,7 +488,7 @@ final class AppStore: ObservableObject {
     }
 
     func unpair() {
-        wsManager.disconnect()
+        link.disconnect()
         keychain.clearCredentials()
         credentials = nil
         snapshot = nil
@@ -501,9 +509,8 @@ final class AppStore: ObservableObject {
     }
 
     func startSession() async {
-        guard let creds = credentials else { return }
-        apiClient.configure(baseURL: creds.serverURL, token: creds.token)
-        wsManager.connect(baseURL: creds.serverURL, token: creds.token)
+        guard credentials != nil else { return }
+        link.connect()
         await refreshState()
         await syncPushTokenIfPossible()
     }
@@ -521,57 +528,14 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// Повтор, если связь оборвалась посреди запроса: `SecureLink` к этому времени уже ищет
+    /// другую дорогу (Wi-Fi или туннель, в том числе по свежему адресу из канала обнаружения).
     private func withTunnelRecovery<T>(_ op: () async throws -> T) async throws -> T {
         do {
             return try await op()
-        } catch let error as APIError where isTunnelRecoverable(error) {
-            if await recoverTunnelURLIfNeeded(force: true) {
-                return try await op()
-            }
-            throw error
+        } catch let APIError.networkError(error) where (error as? LinkError) == .closed {
+            return try await op()
         }
-    }
-
-    private func isTunnelRecoverable(_ error: APIError) -> Bool {
-        switch error {
-        case .networkError:
-            return true
-        case let .serverError(statusCode, _):
-            return statusCode == 530 || statusCode == 502 || statusCode == 503 || statusCode == 404
-        default:
-            return false
-        }
-    }
-
-    @discardableResult
-    func recoverTunnelURLIfNeeded(force: Bool = false) async -> Bool {
-        guard let creds = credentials,
-              let topic = creds.discoveryTopic, !topic.isEmpty,
-              let key = creds.discoveryKey, !key.isEmpty,
-              !isRecoveringTunnel else {
-            return false
-        }
-        if !force && Date().timeIntervalSince(lastTunnelRecovery) < 10 {
-            return false
-        }
-        isRecoveringTunnel = true
-        lastTunnelRecovery = Date()
-        defer { isRecoveringTunnel = false }
-
-        guard let discovered = await TunnelDiscovery.resolve(topic: topic, keyHex: key) else {
-            return false
-        }
-        guard discovered.url != creds.serverURL else {
-            return false
-        }
-
-        var updated = creds
-        updated.serverURL = discovered.url
-        credentials = updated
-        keychain.saveCredentials(updated)
-        apiClient.configure(baseURL: updated.serverURL, token: updated.token)
-        wsManager.connect(baseURL: updated.serverURL, token: updated.token)
-        return true
     }
 
     private func applySnapshot(_ snap: RemoteSnapshot) {
@@ -614,7 +578,7 @@ final class AppStore: ObservableObject {
         selectedChatRef = ref
         newChatFolderNodeId = nil
         snapshotIsFirst = false
-        wsManager.subscribe(chatId: id, folder: folder)
+        link.subscribe(chatId: id, folder: folder)
 
         isLoadingChat = true
         defer { isLoadingChat = false }
@@ -635,7 +599,7 @@ final class AppStore: ObservableObject {
         editingMessage = nil
         newChatFolderNodeId = folderNodeId
         snapshotIsFirst = false
-        wsManager.clearSubscription()
+        link.clearSubscription()
     }
 
     func openChatFromNotification(chatId: String) {

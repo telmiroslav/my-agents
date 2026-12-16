@@ -244,7 +244,7 @@ pub struct App {
     pub viewer: crate::ui::viewer::FileViewer,
     /// Состояние открытых файлов/видео по id чата ("" — новый чат), чтобы при переключении чата просмотрщик не утекал в другой чат.
     pub chat_viewers: HashMap<String, crate::ui::viewer::FileViewer>,
-    /// Встроенный сервер удалённого доступа (iPhone / Tailscale / LAN).
+    /// Встроенный сервер удалённого доступа для iPhone (локальная сеть и туннель, со сквозным шифрованием).
     pub remote: Option<crate::remote::RemoteServer>,
     pub remote_err: Option<String>,
     pub remote_tx: Sender<crate::remote::RemoteCmd>,
@@ -254,7 +254,6 @@ pub struct App {
     pub last_remote_sync: Instant,
     pub remote_dirty_chats: HashSet<String>,
     pub remote_snapshot_dirty: bool,
-    pub remote_host_cache: Option<RemoteHostCache>,
     /// Живые мини-терминалы, запущенные пользователем из блоков кода (ключ `"{chat_id}:{block_key}"`).
     pub active_cmds: HashMap<String, ActiveCmd>,
     /// Чаты, для которых сейчас в фоне генерируется осмысленное название (как в Claude).
@@ -304,8 +303,6 @@ pub struct ReplyOptions {
     /// Сколько первых строк сообщения остаётся, когда вопрос и список показаны карточкой.
     pub keep_lines: usize,
 }
-
-pub type RemoteHostCache = (String, Vec<(String, String)>, Instant);
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -383,7 +380,6 @@ impl App {
             last_remote_sync: Instant::now(),
             remote_dirty_chats: HashSet::new(),
             remote_snapshot_dirty: true,
-            remote_host_cache: None,
             active_cmds: HashMap::new(),
             title_in_flight: HashSet::new(),
             suggest: None,
@@ -422,6 +418,12 @@ impl App {
             });
         }
         app.fix_pick();
+        // Устройства, привязанные старыми версиями по токену, к сквозному шифрованию не подходят.
+        let before = app.cfg.remote.devices.len();
+        app.cfg.remote.devices.retain(|d| crate::remote::e2e::parse_hex_32(&d.public_key).is_some());
+        if app.cfg.remote.devices.len() != before {
+            let _ = app.cfg.save();
+        }
         if app.cfg.remote.enabled {
             app.start_remote();
         }
@@ -452,28 +454,31 @@ impl App {
             self.cfg.remote.bind.trim().to_string()
         };
         let port = if self.cfg.remote.port == 0 { 8787 } else { self.cfg.remote.port };
-        let tunnel_secret = if self.cfg.remote.tunnel {
-            if crate::remote::tunnel::parse_hex_32(&self.cfg.remote.tunnel_secret).is_none() {
-                self.cfg.remote.tunnel_secret = crate::remote::tunnel::generate_tunnel_secret_hex();
-                let _ = self.cfg.save();
+        let mut changed = false;
+        if crate::remote::tunnel::parse_hex_32(&self.cfg.remote.tunnel_secret).is_none() {
+            self.cfg.remote.tunnel_secret = crate::remote::tunnel::generate_tunnel_secret_hex();
+            changed = true;
+        }
+        let server_key = match crate::remote::e2e::KeyPair::from_hex(&self.cfg.remote.server_key) {
+            Some(k) => k,
+            None => {
+                let k = crate::remote::e2e::KeyPair::generate();
+                self.cfg.remote.server_key = k.secret_hex();
+                changed = true;
+                k
             }
-            Some(self.cfg.remote.tunnel_secret.clone())
-        } else {
-            None
         };
-        let (_, hosts) = self.detected_remote_hosts();
-        let lan_urls: Vec<String> = hosts
-            .into_iter()
-            .map(|(_, ip)| format!("http://{ip}:{port}"))
-            .collect();
-        match crate::remote::RemoteServer::start_with_tunnel(
+        if changed {
+            let _ = self.cfg.save();
+        }
+        match crate::remote::RemoteServer::start_with(
             &bind,
             port,
             self.cfg.remote.devices.clone(),
             self.remote_tx.clone(),
             self.ctx.clone(),
-            tunnel_secret,
-            lan_urls,
+            server_key,
+            Some(self.cfg.remote.tunnel_secret.clone()),
         ) {
             Ok(srv) => {
                 self.remote = Some(srv);
@@ -517,29 +522,6 @@ impl App {
         let _ = std::fs::create_dir_all(&pasted);
         roots.push(pasted);
         srv.sync_allowed_roots(roots);
-    }
-
-    pub fn detected_remote_hosts(&mut self) -> (String, Vec<(String, String)>) {
-        let fresh = self.remote_host_cache.as_ref().is_some_and(|(_, _, t)| t.elapsed() < Duration::from_secs(30));
-        if !fresh {
-            let (best, list) = crate::remote::detect_best_host();
-            self.remote_host_cache = Some((best, list, Instant::now()));
-        }
-        let (b, l, _) = self.remote_host_cache.as_ref().unwrap();
-        (b.clone(), l.clone())
-    }
-
-    pub fn remote_base_url(&mut self) -> String {
-        let custom = self.cfg.remote.public_url.trim().trim_end_matches('/').to_string();
-        if !custom.is_empty() {
-            return custom;
-        }
-        if let Some(tunnel_url) = self.remote.as_ref().and_then(|s| s.tunnel_url()) {
-            return tunnel_url;
-        }
-        let (best, _) = self.detected_remote_hosts();
-        let port = self.remote.as_ref().map(|s| s.local_addr().port()).unwrap_or(self.cfg.remote.port);
-        format!("http://{best}:{port}")
     }
 
     pub fn revoke_remote_device(&mut self, device_id: &str) {
@@ -1041,7 +1023,7 @@ impl App {
                 }
                 RemoteCmd::DevicePaired(dev) => {
                     let name = dev.name.clone();
-                    self.cfg.remote.devices.retain(|d| d.id != dev.id);
+                    self.cfg.remote.devices.retain(|d| d.id != dev.id && d.public_key != dev.public_key);
                     self.cfg.remote.devices.push(dev);
                     let _ = self.cfg.save();
                     self.toast(format!("{}: {name}", crate::i18n::t("Подключено устройство", "Device connected")));
@@ -2841,7 +2823,6 @@ impl App {
             let Some(l) = self.live.get_mut(id) else { return };
             let account = l.agent_account.clone().unwrap_or_else(|| l.s.account.clone());
             let chat_title = l.s.title.clone();
-            let chat_folder = l.s.folder.to_string_lossy().into_owned();
             let prov_name = l.s.provider.map(|p| p.name()).unwrap_or("Agent");
             let mut save = begin_claude_background_turn(l, &ev);
             mark_snapshot_dirty |= save;
@@ -2879,10 +2860,8 @@ impl App {
                     notify_ev = Some(crate::notify::NotifyEvent {
                         kind: crate::notify::NotifyKind::Ask,
                         title: format!("{prov_name} {}", crate::i18n::t("задаёт вопрос", "asks a question")),
-                        subtitle: Some(chat_title.clone()),
                         body,
                         chat_id: Some(id.to_string()),
-                        folder: Some(chat_folder.clone()),
                     });
                     mark_snapshot_dirty = true;
                     l.asks.push(r);
@@ -2913,10 +2892,8 @@ impl App {
                     notify_ev = Some(crate::notify::NotifyEvent {
                         kind: crate::notify::NotifyKind::Approval,
                         title: format!("{prov_name} {}", crate::i18n::t("просит разрешение", "asks for permission")),
-                        subtitle: Some(chat_title.clone()),
                         body,
                         chat_id: Some(id.to_string()),
-                        folder: Some(chat_folder.clone()),
                     });
                     mark_snapshot_dirty = true;
                     l.approvals.push(r);
@@ -2969,19 +2946,15 @@ impl App {
                                 notify_ev = Some(crate::notify::NotifyEvent {
                                     kind: crate::notify::NotifyKind::Error,
                                     title: format!("{prov_name} · {}", crate::i18n::t("Ошибка", "Error")),
-                                    subtitle: Some(chat_title.clone()),
                                     body: e,
                                     chat_id: Some(id.to_string()),
-                                    folder: Some(chat_folder.clone()),
                                 });
                             } else if !drain_queue {
                                 notify_ev = Some(crate::notify::NotifyEvent {
                                     kind: crate::notify::NotifyKind::Reply,
                                     title: format!("{prov_name} · {chat_title}"),
-                                    subtitle: None,
                                     body: reply_preview.unwrap_or_else(|| crate::i18n::t("Ответ готов", "Reply ready").into()),
                                     chat_id: Some(id.to_string()),
-                                    folder: Some(chat_folder.clone()),
                                 });
                             }
                         }

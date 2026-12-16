@@ -3,8 +3,11 @@ import XCTest
 /// Сквозные сценарии на тестовом сервере (`ui_fixture_server`): настоящий протокол,
 /// выдуманные чаты. Сервер виден симулятору по обратному туннелю на 127.0.0.1:18787.
 final class MyAgentsUITests: XCTestCase {
-    private let server = "http://127.0.0.1:18787"
-    private let token = "0000000000000000000000000000000000000000000000000000000000000001"
+    private let server = "127.0.0.1:18787"
+    /// Ссылка из QR тестового сервера: выдуманный ключ ПК (секрет 0x11…) и код `UITEST234567`.
+    private var pairingLink: String {
+        "myagents://pair?v=2&k=e06Qm75__kTEZaIgA31gjuNYl9Me-XLwf3SJLLD3PxM&c=UITEST234567&l=\(server)"
+    }
     private var app: XCUIApplication!
 
     override func setUp() {
@@ -17,12 +20,9 @@ final class MyAgentsUITests: XCTestCase {
     func test01PairingByCode() {
         launch(paired: false)
         expect(label("Привязка к ПК"))
-        let url = expect(element("pairURL"))
-        url.tap()
-        url.typeText(server)
-        let code = element("pairCode")
-        code.tap()
-        code.typeText("UITEST234567")
+        let link = expect(element("pairLink"))
+        link.tap()
+        link.typeText(pairingLink)
         snap("01-pairing")
         element("pairButton").tap()
         expect(label("Чем могу помочь?"), timeout: 20)
@@ -164,7 +164,7 @@ final class MyAgentsUITests: XCTestCase {
     private func launch(paired: Bool = true) {
         app.launchArguments = ["-uitest", "YES"]
         if paired {
-            app.launchArguments += ["-uitestServer", server, "-uitestToken", token]
+            app.launchArguments += ["-uitestServer", server]
         }
         app.launch()
     }

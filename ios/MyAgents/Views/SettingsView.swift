@@ -274,7 +274,7 @@ struct SettingsPageView: View {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     store.activeDialog = CustomDialogRequest(
                         title: L("Отвязать устройство?", "Unpair this device?"),
-                        message: L("Токен доступа будет удалён с iPhone. Чтобы снова подключиться, придётся отсканировать QR с ПК.", "The access token is removed from the iPhone. To reconnect you will need to scan the QR code on the computer."),
+                        message: L("Ключи связи с ПК будут удалены с iPhone. Чтобы снова подключиться, придётся отсканировать QR с ПК.", "The keys for the computer are removed from the iPhone. To reconnect you will need to scan the QR code on the computer."),
                         confirmTitle: L("Отвязать", "Unpair"),
                         isDanger: true
                     ) { _ in
@@ -475,7 +475,14 @@ struct SettingsPageView: View {
     private var serverHeroStatusText: String {
         switch store.wsState {
         case .connected:
-            return L("Подключено", "Connected")
+            switch store.route {
+            case .lan:
+                return L("Подключено напрямую по Wi-Fi", "Connected directly over Wi-Fi")
+            case .tunnel:
+                return L("Подключено через туннель", "Connected through the tunnel")
+            case nil:
+                return L("Подключено", "Connected")
+            }
         case .connecting:
             return L("Подключение…", "Connecting…")
         case .reconnecting:

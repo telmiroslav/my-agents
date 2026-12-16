@@ -1,11 +1,17 @@
-//! Встроенный HTTP/1.1 + RFC 6455 WebSocket сервер удалённого доступа.
-//! Позволяет подключать iPhone/внешний клиент по Tailscale или LAN без внешних релеев.
+//! Встроенный сервер удалённого доступа для iPhone.
+//!
+//! Снаружи он принимает только одно: WebSocket `/e2e`, внутри которого всё зашифровано
+//! ключами ПК и привязанного телефона (см. `e2e.rs`). Запросы приложения — обычный HTTP/1.1,
+//! но идут они потоками внутри этого шифра (см. `session.rs`). Телефон приходит либо напрямую
+//! по локальной сети, либо через встроенный туннель Cloudflare; для сервера разницы нет.
 
 mod api;
 pub mod apns;
+pub mod e2e;
 #[cfg(test)]
 mod fixture_server;
 pub mod qr;
+mod session;
 pub mod tunnel;
 
 use crate::config::{Account, PairedDevice, Pick, Provider};
@@ -27,7 +33,10 @@ use std::time::{Duration as StdDuration, Instant};
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 28 * 1024 * 1024;
 const MAX_UPLOAD_DECODED_BYTES: usize = 20 * 1024 * 1024;
+#[cfg(test)]
 const MAX_WS_FRAME_BYTES: usize = 16 * 1024 * 1024;
+/// Больше адресов локальной сети в QR не влезает.
+const MAX_LAN_HOSTS: usize = 3;
 const HTTP_TIMEOUT: StdDuration = StdDuration::from_secs(30);
 const WS_READ_TIMEOUT: StdDuration = StdDuration::from_secs(90);
 const PAIR_RATE_WINDOW: StdDuration = StdDuration::from_secs(300);
@@ -387,6 +396,10 @@ enum WsOut {
     Chat(String),
     State(String),
     Pong(Vec<u8>),
+    /// Кусок HTTP-ответа в потоке.
+    Data(u32, Vec<u8>),
+    End(u32),
+    Reset(u32),
     Close,
 }
 
@@ -411,6 +424,9 @@ struct ServerState {
     pair_rate: Mutex<HashMap<IpAddr, Vec<Instant>>>,
     ws_clients: Mutex<Vec<WsClient>>,
     discovery: Option<(String, String)>,
+    server_key: e2e::KeyPair,
+    port: u16,
+    tunnel_status: Mutex<Option<Arc<Mutex<tunnel::TunnelStatus>>>>,
 }
 
 impl ServerState {
@@ -419,18 +435,30 @@ impl ServerState {
         self.ctx.request_repaint();
     }
 
-    fn authenticate(&self, token: &str) -> Option<PairedDevice> {
-        if token.is_empty() {
-            return None;
+    /// Привязанное устройство по постоянному ключу телефона из рукопожатия.
+    fn device_by_key(&self, key: &[u8; 32]) -> Option<PairedDevice> {
+        let hex = e2e::to_hex(key);
+        let devices = self.devices.lock().unwrap_or_else(|e| e.into_inner());
+        devices.iter().find(|d| d.public_key.eq_ignore_ascii_case(&hex)).cloned()
+    }
+
+    fn tunnel_url(&self) -> Option<String> {
+        let guard = self.tunnel_status.lock().unwrap_or_else(|e| e.into_inner());
+        let status = guard.as_ref()?.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        match status {
+            tunnel::TunnelStatus::Ready(url) => Some(url),
+            _ => None,
         }
-        let devices = self.devices.lock().ok()?;
-        let mut matched: Option<PairedDevice> = None;
-        for d in devices.iter() {
-            if !d.token.is_empty() && ct_eq(token.as_bytes(), d.token.as_bytes()) {
-                matched = Some(d.clone());
-            }
-        }
-        matched
+    }
+
+    /// Текущие дороги к ПК: телефон запоминает их, чтобы дома ходить напрямую.
+    fn endpoints_msg(&self) -> String {
+        serde_json::json!({
+            "type": "endpoints",
+            "lan": detect_lan_hosts(self.port),
+            "tunnel": self.tunnel_url(),
+        })
+        .to_string()
     }
 
     fn check_pair_rate_limit(&self, ip: IpAddr) -> bool {
@@ -493,6 +521,8 @@ pub struct RemoteServer {
 }
 
 impl RemoteServer {
+    /// Без туннеля и со случайным ключом — для тестов.
+    #[cfg(test)]
     pub fn start(
         bind: &str,
         port: u16,
@@ -500,17 +530,19 @@ impl RemoteServer {
         cmd_tx: Sender<RemoteCmd>,
         ctx: egui::Context,
     ) -> Result<RemoteServer, String> {
-        Self::start_with_tunnel(bind, port, devices, cmd_tx, ctx, None, Vec::new())
+        Self::start_with(bind, port, devices, cmd_tx, ctx, e2e::KeyPair::generate(), None)
     }
 
-    pub fn start_with_tunnel(
+    /// `server_key` — постоянный ключ ПК, его открытая часть уходит телефону в QR.
+    /// `tunnel_secret` включает туннель Cloudflare и зашифрованную публикацию его адреса.
+    pub fn start_with(
         bind: &str,
         port: u16,
         devices: Vec<PairedDevice>,
         cmd_tx: Sender<RemoteCmd>,
         ctx: egui::Context,
+        server_key: e2e::KeyPair,
         tunnel_secret: Option<String>,
-        lan_urls: Vec<String>,
     ) -> Result<RemoteServer, String> {
         let addr = format!("{bind}:{port}");
         let listener = TcpListener::bind(&addr).map_err(|e| format!("bind {addr}: {e}"))?;
@@ -537,6 +569,9 @@ impl RemoteServer {
             pair_rate: Mutex::new(HashMap::new()),
             ws_clients: Mutex::new(Vec::new()),
             discovery,
+            server_key,
+            port: local_addr.port(),
+            tunnel_status: Mutex::new(None),
         });
 
         let state = Arc::clone(&inner);
@@ -545,9 +580,10 @@ impl RemoteServer {
             .spawn(move || accept_loop(listener, state))
             .map_err(|e| format!("spawn remote-server: {e}"))?;
 
-        let tunnel = tunnel_secret.map(|secret| {
-            tunnel::TunnelHandle::start(local_addr.port(), secret, lan_urls, ctx)
-        });
+        let tunnel = tunnel_secret.map(|secret| tunnel::TunnelHandle::start(local_addr.port(), secret, ctx));
+        if let Some(t) = tunnel.as_ref() {
+            *inner.tunnel_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(t.status_handle());
+        }
 
         Ok(RemoteServer {
             inner,
@@ -586,6 +622,21 @@ impl RemoteServer {
 
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    #[cfg(test)]
+    pub fn server_public_key(&self) -> [u8; 32] {
+        self.inner.server_key.public()
+    }
+
+    /// Ссылка для QR: ключ ПК, одноразовый код и дороги — туннель (если уже поднят) и локальная сеть.
+    pub fn pairing_link(&self, session: &PairingSession) -> String {
+        pairing_uri(
+            &self.inner.server_key.public(),
+            &session.code,
+            self.tunnel_url().as_deref(),
+            &detect_lan_hosts(self.local_addr.port()),
+        )
     }
 
     pub fn sync_devices(&self, devices: Vec<PairedDevice>) {
@@ -695,15 +746,7 @@ impl Drop for RemoteServer {
     }
 }
 
-// ---------- Обнаружение хоста и URI ----------
-
-fn is_tailscale_ipv4(ip: &str) -> bool {
-    let Ok(addr) = ip.parse::<std::net::Ipv4Addr>() else {
-        return false;
-    };
-    let o = addr.octets();
-    o[0] == 100 && (64..=127).contains(&o[1])
-}
+// ---------- Адреса в локальной сети и ссылка привязки ----------
 
 fn is_private_lan_ipv4(ip: &str) -> bool {
     let Ok(addr) = ip.parse::<std::net::Ipv4Addr>() else {
@@ -715,74 +758,77 @@ fn is_private_lan_ipv4(ip: &str) -> bool {
         || (o[0] == 192 && o[1] == 168)
 }
 
-pub fn detect_best_host() -> (String, Vec<(String, String)>) {
-    let mut tailscale: Vec<(String, String)> = Vec::new();
-    let mut lan: Vec<(String, String)> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-
-    if let Ok(out) = Command::new("tailscale").args(["ip", "-4"]).output() {
-        if out.status.success() {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            for line in stdout.lines() {
-                let ip = line.trim();
-                if is_tailscale_ipv4(ip) && seen.insert(ip.to_string()) {
-                    tailscale.push(("Tailscale".into(), ip.to_string()));
-                }
-            }
-        }
-    }
-
-    if let Ok(out) = Command::new("ip").args(["-4", "-o", "addr", "show"]).output() {
-        if out.status.success() {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            for line in stdout.lines() {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                let iface = parts.get(1).map(|s| s.trim_end_matches(':')).unwrap_or("");
-                let Some(inet_pos) = parts.iter().position(|&p| p == "inet") else {
-                    continue;
-                };
-                let Some(cidr) = parts.get(inet_pos + 1) else {
-                    continue;
-                };
-                let ip = cidr.split('/').next().unwrap_or("").trim();
-                if ip.is_empty() || ip.starts_with("127.") {
-                    continue;
-                }
-                if is_tailscale_ipv4(ip) {
-                    if seen.insert(ip.to_string()) {
-                        tailscale.push(("Tailscale".into(), ip.to_string()));
-                    }
-                } else if is_private_lan_ipv4(ip) && seen.insert(ip.to_string()) {
-                    let label = if iface.is_empty() {
-                        "LAN".into()
-                    } else {
-                        format!("LAN ({iface})")
-                    };
-                    lan.push((label, ip.to_string()));
-                }
-            }
-        }
-    }
-
-    let mut candidates = Vec::new();
-    candidates.extend(tailscale);
-    candidates.extend(lan);
-    let best = candidates
-        .first()
-        .map(|(_, ip)| ip.clone())
-        .unwrap_or_else(|| "127.0.0.1".into());
-    if candidates.is_empty() {
-        candidates.push(("Localhost".into(), "127.0.0.1".into()));
-    }
-    (best, candidates)
+/// Сети Docker, VPN и виртуальных машин телефону не видны, их адреса в QR не нужны.
+fn is_virtual_iface(name: &str) -> bool {
+    const PREFIXES: [&str; 19] = [
+        "lo", "docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "tailscale", "tun", "tap", "wg", "zt",
+        "podman", "cni", "flannel", "cali", "kube", "lxc", "lxd",
+    ];
+    PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
-pub fn pairing_uri(base_url: &str, code: &str) -> String {
-    format!(
-        "myagents://pair?url={}&code={}",
-        url_encode(base_url),
-        url_encode(code)
-    )
+fn parse_lan_hosts(ip_addr_output: &str, port: u16) -> Vec<String> {
+    let mut hosts = Vec::new();
+    for line in ip_addr_output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let iface = parts.get(1).map(|s| s.trim_end_matches(':')).unwrap_or("");
+        let Some(pos) = parts.iter().position(|&p| p == "inet") else {
+            continue;
+        };
+        let Some(ip) = parts.get(pos + 1).and_then(|c| c.split('/').next()) else {
+            continue;
+        };
+        if is_virtual_iface(iface) || !is_private_lan_ipv4(ip) {
+            continue;
+        }
+        let host = format!("{ip}:{port}");
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+        if hosts.len() == MAX_LAN_HOSTS {
+            break;
+        }
+    }
+    hosts
+}
+
+/// Адреса ПК в локальной сети вида `192.168.1.42:8787`. Окно настроек спрашивает их каждый кадр,
+/// поэтому ответ `ip` живёт 10 секунд.
+pub fn detect_lan_hosts(port: u16) -> Vec<String> {
+    static CACHE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if !cache.as_ref().is_some_and(|(at, _)| at.elapsed() < StdDuration::from_secs(10)) {
+        let text = Command::new("ip")
+            .args(["-4", "-o", "addr", "show"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        *cache = Some((Instant::now(), text));
+    }
+    parse_lan_hosts(cache.as_ref().map(|(_, t)| t.as_str()).unwrap_or(""), port)
+}
+
+/// `myagents://pair?v=2&k=<ключ ПК>&c=<код>&t=<поддомен туннеля>&l=<ip:порт,…>`.
+/// Все части состоят из букв, цифр, `-_.:,`, поэтому кодировать их не нужно.
+pub fn pairing_uri(server_key: &[u8; 32], code: &str, tunnel: Option<&str>, lan: &[String]) -> String {
+    let mut uri = format!("myagents://pair?v=2&k={}&c={code}", e2e::b64url(server_key));
+    if let Some(url) = tunnel {
+        let host = url.trim_end_matches('/').trim_start_matches("https://");
+        if let Some(sub) = host.strip_suffix(".trycloudflare.com") {
+            uri.push_str(&format!("&t={sub}"));
+        }
+    }
+    // Длинный список адресов не влезет в QR: лишние отбрасываем, остальные телефон узнает при подключении.
+    let mut lan = lan.to_vec();
+    loop {
+        let candidate = if lan.is_empty() { uri.clone() } else { format!("{uri}&l={}", lan.join(",")) };
+        if lan.is_empty() || qr::encode(candidate.as_bytes()).is_some() {
+            return candidate;
+        }
+        lan.pop();
+    }
 }
 
 // ---------- Криптография и кодирование ----------
@@ -956,6 +1002,7 @@ fn is_path_allowed(path: &Path, roots: &[PathBuf]) -> bool {
     })
 }
 
+#[cfg(test)]
 fn url_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -1039,6 +1086,8 @@ struct HttpRequest {
     query: String,
     headers: HashMap<String, String>,
     body: Vec<u8>,
+    /// Постоянный ключ телефона из рукопожатия; по нему проверяется доступ.
+    client_key: [u8; 32],
 }
 
 enum ParseHttpError {
@@ -1048,7 +1097,7 @@ enum ParseHttpError {
 }
 
 /// Строка запроса и заголовки; тело читается отдельно (большие загрузки пишутся сразу на диск).
-fn read_http_head(reader: &mut BufReader<TcpStream>) -> Result<(HttpRequest, usize), ParseHttpError> {
+fn read_http_head<R: BufRead>(reader: &mut R) -> Result<(HttpRequest, usize), ParseHttpError> {
     let mut header_bytes = 0usize;
     let mut request_line = String::new();
     let n = reader.read_line(&mut request_line).map_err(|_| ParseHttpError::Io)?;
@@ -1109,28 +1158,16 @@ fn read_http_head(reader: &mut BufReader<TcpStream>) -> Result<(HttpRequest, usi
             query: query.to_string(),
             headers,
             body: Vec::new(),
+            client_key: [0; 32],
         },
         content_length,
     ))
 }
 
-fn send_continue_if_asked(reader: &mut BufReader<TcpStream>, req: &HttpRequest) {
-    if req
-        .headers
-        .get("expect")
-        .map(|v| v.eq_ignore_ascii_case("100-continue"))
-        .unwrap_or(false)
-    {
-        let _ = reader.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
-        let _ = reader.get_mut().flush();
-    }
-}
-
-fn read_http_body(reader: &mut BufReader<TcpStream>, req: &mut HttpRequest, content_length: usize) -> Result<(), ParseHttpError> {
+fn read_http_body<R: BufRead>(reader: &mut R, req: &mut HttpRequest, content_length: usize) -> Result<(), ParseHttpError> {
     if content_length > MAX_HTTP_BODY_BYTES {
         return Err(ParseHttpError::TooLarge);
     }
-    send_continue_if_asked(reader, req);
     let mut body = vec![0u8; content_length];
     if content_length > 0 {
         reader
@@ -1141,6 +1178,8 @@ fn read_http_body(reader: &mut BufReader<TcpStream>, req: &mut HttpRequest, cont
     Ok(())
 }
 
+/// Открыто снаружи только две вещи: `/e2e` (всё остальное идёт внутри шифра) и `/api/health`,
+/// по которому ПК проверяет, что туннель живой.
 fn handle_connection(stream: TcpStream, peer: SocketAddr, state: Arc<ServerState>) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
@@ -1148,68 +1187,25 @@ fn handle_connection(stream: TcpStream, peer: SocketAddr, state: Arc<ServerState
     let _ = stream.set_write_timeout(Some(HTTP_TIMEOUT));
 
     let mut reader = BufReader::new(stream);
-    let parsed = read_http_head(&mut reader).and_then(|(mut req, len)| {
-        if req.method == "POST" && req.path == "/api/upload/raw" {
-            return Ok((req, Some(len)));
-        }
-        read_http_body(&mut reader, &mut req, len)?;
-        Ok((req, None))
-    });
-    let (req, raw_upload) = match parsed {
-        Ok(r) => r,
-        Err(ParseHttpError::TooLarge) => {
-            send_json_err(
-                reader.get_mut(),
-                413,
-                "Payload Too Large",
-                "payload exceeds 28 MB limit",
-            );
-            return;
-        }
+    let req = match read_http_head(&mut reader) {
+        Ok((req, _)) => req,
         Err(ParseHttpError::BadRequest(msg)) => {
             send_json_err(reader.get_mut(), 400, "Bad Request", msg);
             return;
         }
-        Err(ParseHttpError::Io) => return,
+        Err(_) => return,
     };
 
-    if let Some(len) = raw_upload {
-        api::handle_upload_raw(reader, &req, len, &state);
-        return;
-    }
-
-    let segments: Vec<String> = req
-        .path
-        .trim_start_matches('/')
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .map(url_decode)
-        .collect();
-    let seg_refs: Vec<&str> = segments.iter().map(String::as_str).collect();
-
-    if req.method == "GET" && seg_refs.as_slice() == ["ws"] {
-        handle_ws_upgrade(reader, &req, state);
-        return;
-    }
-
-    let writer = reader.get_mut();
-    route_http(writer, &req, &seg_refs, peer, &state);
-    let _ = writer.flush();
-    let _ = writer.shutdown(Shutdown::Write);
-}
-
-fn bearer_token(headers: &HashMap<String, String>) -> Option<&str> {
-    let auth = headers.get("authorization")?.trim();
-    if auth.len() >= 7 && auth[..7].eq_ignore_ascii_case("bearer ") {
-        Some(auth[7..].trim())
-    } else {
-        None
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/e2e") => session::handle_e2e(reader, &req, peer, state),
+        ("GET", "/api/health") => send_json(reader.get_mut(), 200, "OK", &serde_json::json!({ "ok": true })),
+        _ => send_json_err(reader.get_mut(), 404, "Not Found", "not found"),
     }
 }
 
-fn require_auth(req: &HttpRequest, state: &ServerState, writer: &mut TcpStream) -> Option<PairedDevice> {
-    let tok = bearer_token(&req.headers).unwrap_or("");
-    if let Some(dev) = state.authenticate(tok) {
+/// Доступ есть у телефона, чей ключ сейчас записан в привязанных устройствах.
+fn require_auth(req: &HttpRequest, state: &ServerState, writer: &mut dyn Write) -> Option<PairedDevice> {
+    if let Some(dev) = state.device_by_key(&req.client_key) {
         Some(dev)
     } else {
         send_json_err(writer, 401, "Unauthorized", "unauthorized");
@@ -1218,10 +1214,10 @@ fn require_auth(req: &HttpRequest, state: &ServerState, writer: &mut TcpStream) 
 }
 
 fn route_http(
-    w: &mut TcpStream,
+    w: &mut dyn Write,
     req: &HttpRequest,
     segs: &[&str],
-    peer: SocketAddr,
+    session: &session::Session,
     state: &ServerState,
 ) {
     match (req.method.as_str(), segs) {
@@ -1234,7 +1230,7 @@ fn route_http(
             send_json(w, 200, "OK", &v);
         }
 
-        ("POST", ["api", "pair"]) => handle_pair(w, req, peer, state),
+        ("POST", ["api", "pair"]) => handle_pair(w, req, session, state),
 
         ("GET", ["api", "state"]) => {
             if require_auth(req, state, w).is_none() {
@@ -1473,8 +1469,10 @@ fn route_http(
     }
 }
 
-fn handle_pair(w: &mut TcpStream, req: &HttpRequest, peer: SocketAddr, state: &ServerState) {
-    if !state.check_pair_rate_limit(peer.ip()) {
+/// Привязка идёт уже внутри шифра: код и ответ не видны по дороге. Ключ телефона берётся из
+/// рукопожатия, поэтому токенов больше нет — ПК просто запоминает этот ключ.
+fn handle_pair(w: &mut dyn Write, req: &HttpRequest, session: &session::Session, state: &ServerState) {
+    if !state.check_pair_rate_limit(session.client_ip) {
         send_json_err(w, 429, "Too Many Requests", "too many pairing attempts");
         return;
     }
@@ -1484,8 +1482,6 @@ fn handle_pair(w: &mut TcpStream, req: &HttpRequest, peer: SocketAddr, state: &S
         code: String,
         #[serde(default)]
         device_name: Option<String>,
-        #[serde(default)]
-        name: Option<String>,
         #[serde(default)]
         platform: Option<String>,
     }
@@ -1515,38 +1511,33 @@ fn handle_pair(w: &mut TcpStream, req: &HttpRequest, peer: SocketAddr, state: &S
         *pairing = None;
     }
 
-    let raw_token: [u8; 32] = rand::random();
-    let token: String = raw_token.iter().map(|b| format!("{b:02x}")).collect();
-    let device_id = uuid::Uuid::new_v4().to_string();
-    let name = body
-        .device_name
-        .or(body.name)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "iPhone".into());
-    let platform = body
-        .platform
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "ios".into());
-
+    let public_key = e2e::to_hex(&session.client_key);
     let device = PairedDevice {
-        id: device_id.clone(),
-        name,
-        platform,
-        token: token.clone(),
+        id: uuid::Uuid::new_v4().to_string(),
+        name: body
+            .device_name
+            .map(|s| s.trim().chars().take(64).collect::<String>())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "iPhone".into()),
+        platform: body
+            .platform
+            .map(|s| s.trim().chars().take(16).collect::<String>())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "ios".into()),
+        public_key: public_key.clone(),
         paired_at: Utc::now(),
         apns_token: None,
         apns_sandbox: false,
         muted_kinds: vec![],
     };
 
-    state
-        .devices
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(device.clone());
-    state.send_cmd(RemoteCmd::DevicePaired(device));
+    {
+        // Повторная привязка того же телефона заменяет старую запись.
+        let mut devices = state.devices.lock().unwrap_or_else(|e| e.into_inner());
+        devices.retain(|d| !d.public_key.eq_ignore_ascii_case(&public_key));
+        devices.push(device.clone());
+    }
+    state.send_cmd(RemoteCmd::DevicePaired(device.clone()));
 
     let server_name = state
         .snapshot
@@ -1555,8 +1546,7 @@ fn handle_pair(w: &mut TcpStream, req: &HttpRequest, peer: SocketAddr, state: &S
         .server_name
         .clone();
     let mut resp = serde_json::json!({
-        "device_id": device_id,
-        "token": token,
+        "device_id": device.id,
         "server_name": server_name,
     });
     if let Some((topic, key)) = state.discovery.as_ref() {
@@ -1564,9 +1554,11 @@ fn handle_pair(w: &mut TcpStream, req: &HttpRequest, peer: SocketAddr, state: &S
         resp["discovery_key"] = serde_json::Value::String(key.clone());
     }
     send_json(w, 200, "OK", &resp);
+    // Сразу после привязки это соединение получает события, переподключаться не нужно.
+    session.register(state, &device.id);
 }
 
-fn handle_get_chat(w: &mut TcpStream, req: &HttpRequest, chat_id: &str, state: &ServerState) {
+fn handle_get_chat(w: &mut dyn Write, req: &HttpRequest, chat_id: &str, state: &ServerState) {
     {
         let chats = state.chats.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = chats.get(chat_id) {
@@ -1604,7 +1596,7 @@ fn handle_get_chat(w: &mut TcpStream, req: &HttpRequest, chat_id: &str, state: &
     }
 }
 
-fn handle_create_chat(w: &mut TcpStream, req: &HttpRequest, state: &ServerState) {
+fn handle_create_chat(w: &mut dyn Write, req: &HttpRequest, state: &ServerState) {
     #[derive(Deserialize)]
     struct Body {
         #[serde(default)]
@@ -1662,7 +1654,7 @@ fn resolve_folder(req: &HttpRequest, chat_id: &str, state: &ServerState) -> Opti
         .map(|c| PathBuf::from(&c.detail.folder))
 }
 
-fn handle_send_message(w: &mut TcpStream, req: &HttpRequest, chat_id: &str, state: &ServerState) {
+fn handle_send_message(w: &mut dyn Write, req: &HttpRequest, chat_id: &str, state: &ServerState) {
     #[derive(Deserialize)]
     struct Body {
         #[serde(default)]
@@ -1718,7 +1710,7 @@ fn handle_send_message(w: &mut TcpStream, req: &HttpRequest, chat_id: &str, stat
     }
 }
 
-fn handle_upload(w: &mut TcpStream, req: &HttpRequest) {
+fn handle_upload(w: &mut dyn Write, req: &HttpRequest) {
     #[derive(Deserialize)]
     struct Body {
         filename: String,
@@ -1763,20 +1755,20 @@ fn handle_upload(w: &mut TcpStream, req: &HttpRequest) {
     send_json(w, 200, "OK", &resp);
 }
 
-fn send_ok(w: &mut TcpStream) {
+fn send_ok(w: &mut dyn Write) {
     send_json(w, 200, "OK", &serde_json::json!({ "ok": true }));
 }
 
-fn send_json<T: Serialize>(w: &mut TcpStream, status: u16, reason: &str, body: &T) {
+fn send_json<T: Serialize>(w: &mut dyn Write, status: u16, reason: &str, body: &T) {
     let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
     send_bytes(w, status, reason, "application/json; charset=utf-8", &bytes);
 }
 
-fn send_json_err(w: &mut TcpStream, status: u16, reason: &str, msg: &str) {
+fn send_json_err(w: &mut dyn Write, status: u16, reason: &str, msg: &str) {
     send_json(w, status, reason, &serde_json::json!({ "error": msg }));
 }
 
-fn send_bytes(w: &mut TcpStream, status: u16, reason: &str, content_type: &str, body: &[u8]) {
+fn send_bytes(w: &mut dyn Write, status: u16, reason: &str, content_type: &str, body: &[u8]) {
     let head = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
         body.len()
@@ -1870,157 +1862,6 @@ fn ws_read_frame<R: Read>(r: &mut R, max_len: usize) -> std::io::Result<WsFrame>
         opcode,
         payload,
     })
-}
-
-fn handle_ws_upgrade(mut reader: BufReader<TcpStream>, req: &HttpRequest, state: Arc<ServerState>) {
-    let token = bearer_token(&req.headers)
-        .map(str::to_string)
-        .or_else(|| query_param(&req.query, "token"));
-    let Some(device) = token.as_deref().and_then(|t| state.authenticate(t)) else {
-        send_json_err(reader.get_mut(), 401, "Unauthorized", "unauthorized");
-        return;
-    };
-
-    let upgrade_ok = req
-        .headers
-        .get("upgrade")
-        .map(|v| v.eq_ignore_ascii_case("websocket"))
-        .unwrap_or(false);
-    let ws_key = req
-        .headers
-        .get("sec-websocket-key")
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty());
-
-    let Some(key) = (if upgrade_ok { ws_key } else { None }) else {
-        send_json_err(reader.get_mut(), 400, "Bad Request", "invalid websocket upgrade");
-        return;
-    };
-
-    let accept = ws_accept(key);
-    let resp = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
-    );
-    if reader.get_mut().write_all(resp.as_bytes()).is_err() || reader.get_mut().flush().is_err() {
-        return;
-    }
-
-    let _ = reader.get_mut().set_read_timeout(Some(WS_READ_TIMEOUT));
-    let Ok(mut write_stream) = reader.get_ref().try_clone() else {
-        return;
-    };
-
-    let (tx, rx) = mpsc::channel::<WsOut>();
-    let conn_id = state.next_conn_id.fetch_add(1, Ordering::Relaxed);
-    {
-        let mut clients = state.ws_clients.lock().unwrap_or_else(|e| e.into_inner());
-        clients.push(WsClient {
-            conn_id,
-            device_id: device.id.clone(),
-            tx: tx.clone(),
-            subscribed_chat: None,
-        });
-    }
-
-    if let Some(init_state) = state.current_snapshot_msg() {
-        let _ = tx.send(WsOut::Text(init_state));
-    }
-
-    let writer_handle = std::thread::Builder::new()
-        .name("remote-ws-writer".into())
-        .spawn(move || {
-            while let Ok(first) = rx.recv() {
-                // Схлопываем накопившиеся за время отправки по 4G обновления чата/снапшота:
-                // клиенту важно получить самое свежее состояние без очереди старых кадров.
-                let mut batch = vec![first];
-                while let Ok(more) = rx.try_recv() {
-                    batch.push(more);
-                }
-                let last_chat = batch.iter().rposition(|m| matches!(m, WsOut::Chat(_)));
-                let last_state = batch.iter().rposition(|m| matches!(m, WsOut::State(_)));
-                let mut closed = false;
-                for (i, msg) in batch.into_iter().enumerate() {
-                    let frame = match msg {
-                        WsOut::Chat(_) if Some(i) != last_chat => continue,
-                        WsOut::State(_) if Some(i) != last_state => continue,
-                        WsOut::Text(s) | WsOut::Chat(s) | WsOut::State(s) => {
-                            ws_encode_frame(true, 0x1, s.as_bytes(), None)
-                        }
-                        WsOut::Pong(data) => ws_encode_frame(true, 0xA, &data, None),
-                        WsOut::Close => {
-                            let close = ws_encode_frame(true, 0x8, &[], None);
-                            let _ = write_stream.write_all(&close);
-                            let _ = write_stream.flush();
-                            let _ = write_stream.shutdown(Shutdown::Both);
-                            closed = true;
-                            break;
-                        }
-                    };
-                    if write_stream.write_all(&frame).is_err() || write_stream.flush().is_err() {
-                        let _ = write_stream.shutdown(Shutdown::Both);
-                        closed = true;
-                        break;
-                    }
-                }
-                if closed {
-                    break;
-                }
-            }
-        });
-
-    let mut frag_buf: Option<Vec<u8>> = None;
-    loop {
-        if state.shutdown.load(Ordering::SeqCst) {
-            break;
-        }
-        let frame = match ws_read_frame(&mut reader, MAX_WS_FRAME_BYTES) {
-            Ok(f) => f,
-            Err(_) => break,
-        };
-        match frame.opcode {
-            0x8 => break,
-            0x9 => {
-                if tx.send(WsOut::Pong(frame.payload)).is_err() {
-                    break;
-                }
-            }
-            0xA => {}
-            0x1 => {
-                if frame.fin {
-                    if let Ok(text) = String::from_utf8(frame.payload) {
-                        handle_ws_text(conn_id, &text, &tx, &state);
-                    }
-                } else {
-                    frag_buf = Some(frame.payload);
-                }
-            }
-            0x0 => {
-                if let Some(buf) = frag_buf.as_mut() {
-                    if buf.len() + frame.payload.len() > MAX_WS_FRAME_BYTES {
-                        break;
-                    }
-                    buf.extend_from_slice(&frame.payload);
-                    if frame.fin {
-                        if let Some(full) = frag_buf.take() {
-                            if let Ok(text) = String::from_utf8(full) {
-                                handle_ws_text(conn_id, &text, &tx, &state);
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    {
-        let mut clients = state.ws_clients.lock().unwrap_or_else(|e| e.into_inner());
-        clients.retain(|c| c.conn_id != conn_id);
-    }
-    let _ = tx.send(WsOut::Close);
-    if let Ok(h) = writer_handle {
-        let _ = h.join();
-    }
 }
 
 fn handle_ws_text(conn_id: u64, text: &str, tx: &Sender<WsOut>, state: &Arc<ServerState>) {
@@ -2227,289 +2068,210 @@ mod tests {
         assert_eq!(sanitize_filename("..."), "upload.bin");
     }
 
-    #[test]
-    fn live_loopback_health_pair_and_state() {
-        let (tx, rx) = mpsc::channel();
-        let ctx = egui::Context::default();
-        let srv = RemoteServer::start("127.0.0.1", 0, vec![], tx, ctx).unwrap();
-        let addr = srv.local_addr();
-
-        // /api/health
-        let (status, body) = http_req(addr, "GET", "/api/health", None, None);
-        assert_eq!(status, 200);
-        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["ok"], true);
-        assert_eq!(v["name"], "My Agents");
-
-        // /api/state без токена -> 401
-        let (status, _) = http_req(addr, "GET", "/api/state", None, None);
-        assert_eq!(status, 401);
-
-        // /api/pair: неверный код -> 401
-        let session = srv.start_pairing();
-        assert_eq!(session.code.len(), 12);
-        let (status, _) = http_req(
-            addr,
-            "POST",
-            "/api/pair",
-            None,
-            Some(r#"{"code":"WRONGCODE123","device_name":"Test iPhone"}"#),
-        );
-        assert_eq!(status, 401);
-
-        // /api/pair: верный код -> 200 и токен
-        let pair_payload = serde_json::json!({
-            "code": session.code,
-            "device_name": "Test iPhone",
-            "platform": "ios",
-        })
-        .to_string();
-        let (status, body) = http_req(addr, "POST", "/api/pair", None, Some(&pair_payload));
-        assert_eq!(status, 200);
-        let pv: serde_json::Value = serde_json::from_str(&body).unwrap();
-        let token = pv["token"].as_str().unwrap().to_string();
-        assert_eq!(token.len(), 64);
-
-        // Команда DevicePaired дошла до App
-        match rx.recv_timeout(StdDuration::from_secs(1)).unwrap() {
-            RemoteCmd::DevicePaired(dev) => {
-                assert_eq!(dev.name, "Test iPhone");
-                assert_eq!(dev.token, token);
-            }
-            _ => panic!("expected RemoteCmd::DevicePaired"),
-        }
-
-        // Повторное использование того же кода -> 401 (single-use)
-        let (status, _) = http_req(addr, "POST", "/api/pair", None, Some(&pair_payload));
-        assert_eq!(status, 401);
-
-        // /api/state с Bearer токеном -> 200
-        let (status, body) = http_req(addr, "GET", "/api/state", Some(&token), None);
-        assert_eq!(status, 200);
-        let snap: RemoteSnapshot = serde_json::from_str(&body).unwrap();
-        assert_eq!(snap.server_name, "My Agents");
-
-        srv.stop();
-    }
-
-    #[test]
-    fn websocket_push_ping_subscribe_and_dedup() {
-        let (tx, _rx) = mpsc::channel();
-        let dev = PairedDevice {
-            id: "dev-1".into(),
+    fn device(id: &str, key: &e2e::KeyPair) -> PairedDevice {
+        PairedDevice {
+            id: id.into(),
             name: "Phone".into(),
             platform: "ios".into(),
-            token: "a".repeat(64),
+            public_key: e2e::to_hex(&key.public()),
             paired_at: Utc::now(),
             apns_token: None,
             apns_sandbox: false,
             muted_kinds: vec![],
-        };
-        let srv = RemoteServer::start(
-            "127.0.0.1",
-            0,
-            vec![dev.clone()],
-            tx,
-            egui::Context::default(),
-        )
-        .unwrap();
+        }
+    }
+
+    fn connect(srv: &RemoteServer, key: &e2e::KeyPair) -> session::client::Client {
+        session::client::Client::connect(srv.local_addr(), &srv.server_public_key(), key).expect("e2e connect")
+    }
+
+    fn call(c: &mut session::client::Client, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+        let r = c.request(method, path, body);
+        (r.status, r.text())
+    }
+
+    #[test]
+    fn only_e2e_and_health_are_open_outside() {
+        let (tx, _rx) = mpsc::channel();
+        let srv = RemoteServer::start("127.0.0.1", 0, vec![], tx, egui::Context::default()).unwrap();
         let addr = srv.local_addr();
 
-        let mut stream = TcpStream::connect(addr).unwrap();
-        stream
-            .set_read_timeout(Some(StdDuration::from_secs(3)))
-            .unwrap();
-        let key = "dGhlIHNhbXBsZSBub25jZQ==";
-        let upgrade = format!(
-            "GET /ws?token={} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n",
-            dev.token
-        );
-        stream.write_all(upgrade.as_bytes()).unwrap();
-        stream.flush().unwrap();
-
-        let mut reader = BufReader::new(stream);
-        let mut resp_head = String::new();
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            resp_head.push_str(&line);
-            if line == "\r\n" || line.is_empty() {
-                break;
-            }
+        let (status, body) = http_req(addr, "GET", "/api/health", None, None);
+        assert_eq!(status, 200);
+        assert_eq!(body, r#"{"ok":true}"#, "снаружи о сервере ничего не рассказываем");
+        for path in ["/api/state", "/api/pair", "/ws", "/api/files?path=%2Fetc%2Fpasswd"] {
+            assert_eq!(http_req(addr, "GET", path, Some(&"a".repeat(64)), None).0, 404, "{path}");
         }
-        assert!(resp_head.starts_with("HTTP/1.1 101 "));
-        assert!(resp_head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+        assert_eq!(http_req(addr, "POST", "/api/pair", None, Some(r#"{"code":"X"}"#)).0, 404);
+        // Без WebSocket-заголовков /e2e не открывается.
+        assert_eq!(http_req(addr, "GET", "/e2e", None, None).0, 400);
+        srv.stop();
+    }
+
+    #[test]
+    fn pairing_happens_inside_the_cipher() {
+        let (tx, rx) = mpsc::channel();
+        let srv = RemoteServer::start("127.0.0.1", 0, vec![], tx, egui::Context::default()).unwrap();
+        let phone = e2e::KeyPair::generate();
+
+        // Телефон с чужим ключом ПК (подмена по дороге) не подключится.
+        let impostor = e2e::KeyPair::generate().public();
+        assert!(session::client::Client::connect(srv.local_addr(), &impostor, &phone).is_err());
+
+        let mut c = connect(&srv, &phone);
+        assert_eq!(call(&mut c, "GET", "/api/state", None).0, 401);
+        assert!(srv.online_devices().is_empty(), "непривязанный телефон событий не получает");
+
+        let session = srv.start_pairing();
+        let wrong = r#"{"code":"WRONGCODE123","device_name":"Test iPhone"}"#;
+        assert_eq!(call(&mut c, "POST", "/api/pair", Some(wrong)).0, 401);
+
+        let pair = serde_json::json!({ "code": session.code.to_lowercase(), "device_name": "Test iPhone", "platform": "ios" }).to_string();
+        let (status, body) = call(&mut c, "POST", "/api/pair", Some(&pair));
+        assert_eq!(status, 200, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(v.get("token").is_none(), "токенов больше нет");
+        let device_id = v["device_id"].as_str().unwrap().to_string();
+        match rx.recv_timeout(StdDuration::from_secs(1)).unwrap() {
+            RemoteCmd::DevicePaired(dev) => {
+                assert_eq!(dev.id, device_id);
+                assert_eq!(dev.name, "Test iPhone");
+                assert_eq!(dev.public_key, e2e::to_hex(&phone.public()));
+            }
+            _ => panic!("expected DevicePaired"),
+        }
+
+        // То же соединение сразу получает состояние и доступ.
+        assert_eq!(c.wait_event("state").unwrap()["type"], "state");
+        let endpoints = c.wait_event("endpoints").unwrap();
+        assert!(endpoints["lan"].is_array());
+        let (status, body) = call(&mut c, "GET", "/api/state", None);
+        assert_eq!(status, 200);
+        assert_eq!(serde_json::from_str::<RemoteSnapshot>(&body).unwrap().server_name, "My Agents");
+        assert!(srv.online_devices().contains(&device_id));
+
+        // Код одноразовый.
+        assert_eq!(call(&mut c, "POST", "/api/pair", Some(&pair)).0, 401);
+
+        // Новое соединение с тем же ключом пускают, с другим — нет.
+        let mut again = connect(&srv, &phone);
+        assert_eq!(call(&mut again, "GET", "/api/state", None).0, 200);
+        let mut stranger = connect(&srv, &e2e::KeyPair::generate());
+        assert_eq!(call(&mut stranger, "GET", "/api/state", None).0, 401);
+        srv.stop();
+    }
+
+    #[test]
+    fn events_ping_subscribe_dedup_and_revoke() {
+        let (tx, _rx) = mpsc::channel();
+        let phone = e2e::KeyPair::generate();
+        let srv = RemoteServer::start("127.0.0.1", 0, vec![device("dev-1", &phone)], tx, egui::Context::default()).unwrap();
+        let mut c = connect(&srv, &phone);
+
+        assert_eq!(c.wait_event("state").unwrap()["type"], "state");
         assert!(srv.online_devices().contains("dev-1"));
 
-        // Первое сообщение — текущее состояние
-        let f0 = ws_read_frame(&mut reader, 65536).unwrap();
-        let v0: serde_json::Value = serde_json::from_slice(&f0.payload).unwrap();
-        assert_eq!(v0["type"], "state");
-
-        // publish_snapshot дважды с одним и тем же значением -> рассылается только 1 раз
-        let snap = RemoteSnapshot {
-            server_name: "Workstation".into(),
-            ..Default::default()
-        };
+        // Одинаковый снимок дважды — одно событие.
+        let snap = RemoteSnapshot { server_name: "Workstation".into(), ..Default::default() };
         srv.publish_snapshot(snap.clone());
         srv.publish_snapshot(snap);
-        let f1 = ws_read_frame(&mut reader, 65536).unwrap();
-        let v1: serde_json::Value = serde_json::from_slice(&f1.payload).unwrap();
-        assert_eq!(v1["type"], "state");
-        assert_eq!(v1["snapshot"]["server_name"], "Workstation");
+        assert_eq!(c.wait_event("state").unwrap()["snapshot"]["server_name"], "Workstation");
+        c.send_event(r#"{"type":"ping"}"#).unwrap();
+        c.wait_event("pong").unwrap();
+        assert!(!c.events.iter().any(|e| e["type"] == "state"), "{:?}", c.events);
 
-        // Клиентский ping -> серверный pong
-        let ping_frame = ws_encode_frame(true, 0x1, br#"{"type":"ping"}"#, Some([1, 2, 3, 4]));
-        reader.get_mut().write_all(&ping_frame).unwrap();
-        reader.get_mut().flush().unwrap();
-        let f2 = ws_read_frame(&mut reader, 65536).unwrap();
-        let v2: serde_json::Value = serde_json::from_slice(&f2.payload).unwrap();
-        assert_eq!(v2["type"], "pong");
-
-        // Подписка на чат + publish_chat
-        let sub_frame = ws_encode_frame(
-            true,
-            0x1,
-            br#"{"type":"subscribe","chat_id":"chat-42"}"#,
-            Some([5, 6, 7, 8]),
-        );
-        reader.get_mut().write_all(&sub_frame).unwrap();
-        reader.get_mut().flush().unwrap();
-        std::thread::sleep(StdDuration::from_millis(50));
-
-        let detail = RemoteChatDetail {
+        c.send_event(r#"{"type":"subscribe","chat_id":"chat-42"}"#).unwrap();
+        c.send_event(r#"{"type":"ping"}"#).unwrap();
+        c.wait_event("pong").unwrap();
+        srv.publish_chat(RemoteChatDetail {
             id: "chat-42".into(),
             folder: "/tmp".into(),
             title: "Hello".into(),
             provider: Some(Provider::Claude),
-            model: None,
-            effort: None,
             mode: Mode::Ask,
-            ultra: false,
-            fast: false,
-            running: false,
-            can_steer: false,
-            interrupt_for_queue: false,
-            context: None,
-            messages: vec![],
-            queue: vec![],
-            approvals: vec![],
-            asks: vec![],
             ..Default::default()
-        };
-        srv.publish_chat(detail);
-        let f3 = ws_read_frame(&mut reader, 65536).unwrap();
-        let v3: serde_json::Value = serde_json::from_slice(&f3.payload).unwrap();
-        assert_eq!(v3["type"], "chat");
-        assert_eq!(v3["chat"]["id"], "chat-42");
+        });
+        assert_eq!(c.wait_event("chat").unwrap()["chat"]["id"], "chat-42");
 
-        // broadcast_event
         srv.broadcast_event("approval", "chat-42", "Run?", "ls -la");
-        let f4 = ws_read_frame(&mut reader, 65536).unwrap();
-        let v4: serde_json::Value = serde_json::from_slice(&f4.payload).unwrap();
-        assert_eq!(v4["type"], "event");
-        assert_eq!(v4["kind"], "approval");
+        assert_eq!(c.wait_event("event").unwrap()["kind"], "approval");
 
-        let close_frame = ws_encode_frame(true, 0x8, &[], Some([9, 9, 9, 9]));
-        let _ = reader.get_mut().write_all(&close_frame);
+        // Отвязанный телефон отключается сразу.
+        srv.sync_devices(vec![]);
+        let deadline = Instant::now() + StdDuration::from_secs(3);
+        let mut closed = false;
+        while Instant::now() < deadline {
+            if c.recv_record().is_err() {
+                closed = true;
+                break;
+            }
+        }
+        assert!(closed);
+        srv.stop();
+    }
+
+    #[test]
+    fn broken_or_replayed_records_drop_the_connection() {
+        let (tx, _rx) = mpsc::channel();
+        let phone = e2e::KeyPair::generate();
+        let srv = RemoteServer::start("127.0.0.1", 0, vec![device("dev-1", &phone)], tx, egui::Context::default()).unwrap();
+        let mut c = connect(&srv, &phone);
+        c.wait_event("state").unwrap();
+        c.send_raw_frame(&[0u8; 40]).unwrap();
+        let deadline = Instant::now() + StdDuration::from_secs(3);
+        let mut closed = false;
+        while Instant::now() < deadline {
+            if c.recv_record().is_err() {
+                closed = true;
+                break;
+            }
+        }
+        assert!(closed, "поддельная запись рвёт соединение");
         srv.stop();
     }
 
     #[test]
     fn rate_limit_body_limit_files_and_helpers() {
         let (tx, rx) = mpsc::channel();
-        let dev = PairedDevice {
-            id: "dev-2".into(),
-            name: "iPad".into(),
-            platform: "ios".into(),
-            token: "b".repeat(64),
-            paired_at: Utc::now(),
-            apns_token: None,
-            apns_sandbox: false,
-            muted_kinds: vec![],
-        };
-        let srv = RemoteServer::start(
-            "127.0.0.1",
-            0,
-            vec![dev.clone()],
-            tx,
-            egui::Context::default(),
-        )
-        .unwrap();
+        let phone = e2e::KeyPair::generate();
+        let srv = RemoteServer::start("127.0.0.1", 0, vec![device("dev-2", &phone)], tx, egui::Context::default()).unwrap();
         let addr = srv.local_addr();
+        let server_key = srv.server_public_key();
 
-        // Rate limit on POST /api/pair (10 allowed, 11th -> 429)
+        // Подбор кода: 10 попыток, дальше 429. Через туннель адрес берётся из CF-Connecting-IP.
+        let mut guesser = connect(&srv, &e2e::KeyPair::generate());
         for i in 0..10 {
-            let (st, _) = http_req(
-                addr,
-                "POST",
-                "/api/pair",
-                None,
-                Some(&format!(r#"{{"code":"BAD{i}"}}"#)),
-            );
-            assert_eq!(st, 401);
+            assert_eq!(call(&mut guesser, "POST", "/api/pair", Some(&format!(r#"{{"code":"BAD{i}"}}"#))).0, 401);
         }
-        let (st, _) = http_req(addr, "POST", "/api/pair", None, Some(r#"{"code":"BAD10"}"#));
-        assert_eq!(st, 429);
+        assert_eq!(call(&mut guesser, "POST", "/api/pair", Some(r#"{"code":"BAD10"}"#)).0, 429);
+        let mut other = session::client::Client::connect_with_headers(addr, &server_key, &e2e::KeyPair::generate(), "CF-Connecting-IP: 203.0.113.5\r\n").unwrap();
+        assert_eq!(call(&mut other, "POST", "/api/pair", Some(r#"{"code":"BAD11"}"#)).0, 401);
 
-        // 413 on oversized Content-Length (> 28 MB)
-        {
-            let mut s = TcpStream::connect(addr).unwrap();
-            let req = format!(
-                "POST /api/upload HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                dev.token,
-                MAX_HTTP_BODY_BYTES + 1
-            );
-            s.write_all(req.as_bytes()).unwrap();
-            s.flush().unwrap();
-            let mut resp = String::new();
-            let _ = s.read_to_string(&mut resp);
-            assert!(resp.starts_with("HTTP/1.1 413 "));
-        }
+        let mut c = connect(&srv, &phone);
 
-        // /api/files strict root check
+        // 413 на слишком большой Content-Length (> 28 МБ): тело даже не читается.
+        let head = format!("POST /api/upload HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n", MAX_HTTP_BODY_BYTES + 1);
+        assert_eq!(c.raw(&head, b"").unwrap().status, 413);
+
+        // /api/files строго внутри разрешённых папок
         let root = std::env::temp_dir().join(format!("my_agents_files_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let txt = root.join("hello.txt");
         std::fs::write(&txt, b"hi remote").unwrap();
         srv.sync_allowed_roots(vec![root.clone()]);
-
         let ok_url = format!("/api/files?path={}", url_encode(&txt.to_string_lossy()));
-        let (st, body) = http_req(addr, "GET", &ok_url, Some(&dev.token), None);
-        assert_eq!(st, 200);
-        assert_eq!(body, "hi remote");
-
+        assert_eq!(call(&mut c, "GET", &ok_url, None), (200, "hi remote".to_string()));
         let bad_url = format!("/api/files?path={}", url_encode("/etc/passwd"));
-        let (st, _) = http_req(addr, "GET", &bad_url, Some(&dev.token), None);
-        assert_eq!(st, 403);
+        assert_eq!(call(&mut c, "GET", &bad_url, None).0, 403);
         let _ = std::fs::remove_dir_all(&root);
 
-        // /api/push/register validation
-        let (st, _) = http_req(
-            addr,
-            "POST",
-            "/api/push/register",
-            Some(&dev.token),
-            Some(r#"{"apns_token":"short"}"#),
-        );
-        assert_eq!(st, 400);
-
+        // /api/push/register
+        assert_eq!(call(&mut c, "POST", "/api/push/register", Some(r#"{"apns_token":"short"}"#)).0, 400);
         let apns = "0123456789abcdef".repeat(4);
-        let (st, _) = http_req(
-            addr,
-            "POST",
-            "/api/push/register",
-            Some(&dev.token),
-            Some(&format!(r#"{{"apns_token":"{apns}","sandbox":true,"muted_kinds":["error"]}}"#)),
-        );
-        assert_eq!(st, 200);
+        let body = format!(r#"{{"apns_token":"{apns}","sandbox":true,"muted_kinds":["error"]}}"#);
+        assert_eq!(call(&mut c, "POST", "/api/push/register", Some(&body)).0, 200);
         match rx.recv_timeout(StdDuration::from_secs(1)).unwrap() {
-            RemoteCmd::RegisterPush {
-                device_id,
-                apns_token,
-                sandbox,
-                muted_kinds,
-            } => {
+            RemoteCmd::RegisterPush { device_id, apns_token, sandbox, muted_kinds } => {
                 assert_eq!(device_id, "dev-2");
                 assert_eq!(apns_token, apns);
                 assert!(sandbox);
@@ -2517,17 +2279,34 @@ mod tests {
             }
             _ => panic!("expected RegisterPush"),
         }
-
-        // pairing_uri & detect_best_host
-        assert_eq!(
-            pairing_uri("http://100.64.1.2:8787", "ABCD2345EFGH"),
-            "myagents://pair?url=http%3A%2F%2F100.64.1.2%3A8787&code=ABCD2345EFGH"
-        );
-        let (best, cands) = detect_best_host();
-        assert!(!best.is_empty());
-        assert!(!cands.is_empty());
-
         srv.stop();
+    }
+
+    #[test]
+    fn pairing_link_and_lan_addresses() {
+        let key = [7u8; 32];
+        let lan = vec!["192.168.1.42:8787".to_string(), "10.0.0.5:8787".to_string()];
+        let uri = pairing_uri(&key, "ABCD2345EFGH", Some("https://quiet-forest-sample-words.trycloudflare.com"), &lan);
+        assert_eq!(
+            uri,
+            format!("myagents://pair?v=2&k={}&c=ABCD2345EFGH&t=quiet-forest-sample-words&l=192.168.1.42:8787,10.0.0.5:8787", e2e::b64url(&key))
+        );
+        assert!(qr::encode(uri.as_bytes()).is_some(), "ссылка влезает в QR");
+        assert_eq!(pairing_uri(&key, "C", None, &[]), format!("myagents://pair?v=2&k={}&c=C", e2e::b64url(&key)));
+
+        let many: Vec<String> = (0..40).map(|i| format!("192.168.{i}.200:65000")).collect();
+        let long = pairing_uri(&key, "ABCD2345EFGH", Some("https://a-very-long-tunnel-name-for-testing.trycloudflare.com"), &many);
+        assert!(qr::encode(long.as_bytes()).is_some(), "лишние адреса отбрасываются");
+
+        let ip_output = "1: lo    inet 127.0.0.1/8 scope host lo\n\
+            2: wlan0    inet 192.168.1.42/24 brd 192.168.1.255 scope global dynamic wlan0\n\
+            3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\n\
+            4: tailscale0    inet 100.101.102.103/32 scope global tailscale0\n\
+            5: br-1a2b    inet 172.18.0.1/16 scope global br-1a2b\n\
+            6: enp3s0    inet 10.0.0.5/24 scope global enp3s0\n\
+            7: wg0    inet 10.8.0.2/24 scope global wg0\n\
+            8: eth1    inet 203.0.113.9/24 scope global eth1\n";
+        assert_eq!(parse_lan_hosts(ip_output, 8787), vec!["192.168.1.42:8787", "10.0.0.5:8787"]);
     }
 
     /// Отвечает на команды приложения, как это делает окно ПК, и складывает их описание в журнал.
@@ -2570,45 +2349,24 @@ mod tests {
         log_rx
     }
 
-    fn test_server(token: &str) -> (RemoteServer, mpsc::Receiver<RemoteCmd>) {
+    fn test_server() -> (RemoteServer, session::client::Client, mpsc::Receiver<RemoteCmd>) {
         let (tx, rx) = mpsc::channel();
-        let dev = PairedDevice {
-            id: "dev-3".into(),
-            name: "Phone".into(),
-            platform: "ios".into(),
-            token: token.into(),
-            paired_at: Utc::now(),
-            apns_token: None,
-            apns_sandbox: false,
-            muted_kinds: vec![],
-        };
-        let srv = RemoteServer::start("127.0.0.1", 0, vec![dev], tx, egui::Context::default()).unwrap();
-        (srv, rx)
-    }
-
-    /// Запрос с произвольными заголовками и сырым телом; ответ байтами.
-    fn raw_req(addr: SocketAddr, head: &str, body: &[u8]) -> (String, Vec<u8>) {
-        let mut s = TcpStream::connect(addr).unwrap();
-        s.set_read_timeout(Some(StdDuration::from_secs(5))).unwrap();
-        s.write_all(head.as_bytes()).unwrap();
-        s.write_all(body).unwrap();
-        let mut resp = Vec::new();
-        s.read_to_end(&mut resp).unwrap();
-        let at = resp.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4).unwrap_or(resp.len());
-        (String::from_utf8_lossy(&resp[..at]).into_owned(), resp[at..].to_vec())
+        let phone = e2e::KeyPair::generate();
+        let srv = RemoteServer::start("127.0.0.1", 0, vec![device("dev-3", &phone)], tx, egui::Context::default()).unwrap();
+        let c = connect(&srv, &phone);
+        (srv, c, rx)
     }
 
     #[test]
     fn phone_parity_routes_reach_the_app() {
-        let token = "c".repeat(64);
-        let (srv, rx) = test_server(&token);
+        let (srv, mut c, rx) = test_server();
         let log = fake_app(rx);
-        let addr = srv.local_addr();
-        let call = |method: &str, path: &str, body: Option<&str>| http_req(addr, method, path, Some(&token), body);
+        let mut call = |method: &str, path: &str, body: Option<&str>| super::tests::call(&mut c, method, path, body);
         let next = || log.recv_timeout(StdDuration::from_secs(1)).unwrap();
 
-        // Без токена новые маршруты закрыты.
-        assert_eq!(http_req(addr, "GET", "/api/about", None, None).0, 401);
+        // Непривязанному телефону маршруты закрыты.
+        let mut stranger = connect(&srv, &e2e::KeyPair::generate());
+        assert_eq!(super::tests::call(&mut stranger, "GET", "/api/about", None).0, 401);
 
         assert_eq!(call("POST", "/api/chats/c1/pin", Some(r#"{"pinned":true,"folder":"/tmp"}"#)).0, 200);
         assert_eq!(next(), "pin c1 true");
@@ -2664,11 +2422,9 @@ mod tests {
 
     #[test]
     fn folders_are_browsed_only_inside_home() {
-        let token = "d".repeat(64);
-        let (srv, rx) = test_server(&token);
+        let (srv, mut c, rx) = test_server();
         let log = fake_app(rx);
-        let addr = srv.local_addr();
-        let call = |method: &str, path: &str, body: Option<&str>| http_req(addr, method, path, Some(&token), body);
+        let mut call = |method: &str, path: &str, body: Option<&str>| super::tests::call(&mut c, method, path, body);
 
         let (status, body) = call("GET", "/api/fs", None);
         assert_eq!(status, 200);
@@ -2690,17 +2446,16 @@ mod tests {
 
     #[test]
     fn large_upload_and_ranged_download() {
-        let token = "e".repeat(64);
-        let (srv, _rx) = test_server(&token);
-        let addr = srv.local_addr();
+        let (srv, mut c, _rx) = test_server();
 
         // Больше старых 20 МБ: тело идёт потоком на диск.
         let data: Vec<u8> = (0..(MAX_UPLOAD_DECODED_BYTES + 1024 * 1024)).map(|i| (i % 251) as u8).collect();
         let head = format!(
-            "POST /api/upload/raw?filename=%D0%B2%D0%B8%D0%B4%D0%B5%D0%BE.mp4 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n",
+            "POST /api/upload/raw?filename=%D0%B2%D0%B8%D0%B4%D0%B5%D0%BE.mp4 HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n",
             data.len()
         );
-        let (head, body) = raw_req(addr, &head, &data);
+        let r = c.raw(&head, &data).unwrap();
+        let (head, body) = (r.head, r.body);
         assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let path = PathBuf::from(v["path"].as_str().unwrap());
@@ -2708,12 +2463,14 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), data);
 
         let unauthorized = "POST /api/upload/raw?filename=a HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n";
-        assert!(raw_req(addr, unauthorized, b"abcd").0.starts_with("HTTP/1.1 401 "));
+        let mut stranger = connect(&srv, &e2e::KeyPair::generate());
+        assert_eq!(stranger.raw(unauthorized, b"abcd").unwrap().status, 401);
 
         srv.sync_allowed_roots(vec![path.parent().unwrap().to_path_buf()]);
         let url = format!("/api/files?path={}", url_encode(&path.to_string_lossy()));
-        let get = |range: &str| {
-            raw_req(addr, &format!("GET {url} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nRange: {range}\r\n\r\n"), b"")
+        let mut get = |range: &str| {
+            let r = c.raw(&format!("GET {url} HTTP/1.1\r\nHost: x\r\nRange: {range}\r\n\r\n"), b"").unwrap();
+            (r.head, r.body)
         };
         let (head, body) = get("bytes=100-109");
         assert!(head.starts_with("HTTP/1.1 206 "), "{head}");
@@ -2723,12 +2480,11 @@ mod tests {
         assert!(get("bytes=999999999-").0.starts_with("HTTP/1.1 416 "));
         let _ = std::fs::remove_file(&path);
 
-        // Chunked-загрузка (так может слать прокси/туннель поверх HTTP/2).
-        let chunked_head = format!(
-            "POST /api/upload/raw?filename=shot.jpg HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nTransfer-Encoding: chunked\r\n\r\n"
-        );
+        // Chunked-загрузка тоже понимается.
+        let chunked_head = "POST /api/upload/raw?filename=shot.jpg HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n";
         let chunked_body = b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
-        let (chead, cbody) = raw_req(addr, &chunked_head, chunked_body);
+        let r = c.raw(chunked_head, chunked_body).unwrap();
+        let (chead, cbody) = (r.head, r.body);
         assert!(chead.starts_with("HTTP/1.1 200 "), "{chead}");
         let cv: serde_json::Value = serde_json::from_slice(&cbody).unwrap();
         let cpath = PathBuf::from(cv["path"].as_str().unwrap());
@@ -2741,9 +2497,7 @@ mod tests {
 
     #[test]
     fn files_named_in_a_chat_are_readable_outside_project_folders() {
-        let token = "f".repeat(64);
-        let (srv, _rx) = test_server(&token);
-        let addr = srv.local_addr();
+        let (srv, mut c, _rx) = test_server();
         let dir = std::env::temp_dir().join(format!("my_agents_ref_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let shown = dir.join("shot.png");
@@ -2751,7 +2505,7 @@ mod tests {
         std::fs::write(&shown, b"png").unwrap();
         std::fs::write(&other, b"no").unwrap();
         let url = |p: &Path| format!("/api/files?path={}", url_encode(&p.to_string_lossy()));
-        assert_eq!(http_req(addr, "GET", &url(&shown), Some(&token), None).0, 403);
+        assert_eq!(call(&mut c, "GET", &url(&shown), None).0, 403);
 
         srv.publish_chat(RemoteChatDetail {
             id: "c".into(),
@@ -2767,8 +2521,8 @@ mod tests {
             }],
             ..Default::default()
         });
-        assert_eq!(http_req(addr, "GET", &url(&shown), Some(&token), None), (200, "png".to_string()));
-        assert_eq!(http_req(addr, "GET", &url(&other), Some(&token), None).0, 403);
+        assert_eq!(call(&mut c, "GET", &url(&shown), None), (200, "png".to_string()));
+        assert_eq!(call(&mut c, "GET", &url(&other), None).0, 403);
         let _ = std::fs::remove_dir_all(&dir);
         srv.stop();
     }

@@ -4,11 +4,9 @@ struct PairingView: View {
     @EnvironmentObject private var store: AppStore
     @Binding var incomingURL: URL?
 
-    @State private var serverURL = ""
-    @State private var pairingCode = ""
+    @State private var pairingText = ""
     @State private var showScanner = false
     @State private var isConnecting = false
-    @State private var isCheckingHealth = false
     @State private var statusMessage: String?
     @State private var statusIsError = false
     @State private var scanLaserDown = false
@@ -69,9 +67,10 @@ struct PairingView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Text(L("или введи адрес и код вручную", "or enter the address and code manually"))
+                    Text(L("или вставь ссылку: на ПК под QR-кодом есть кнопка «Копировать ссылку»", "or paste the link: the computer has a “Copy link” button under the QR code"))
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.text3)
+                        .multilineTextAlignment(.center)
                         .padding(.top, 22)
                         .padding(.bottom, 12)
 
@@ -171,30 +170,15 @@ struct PairingView: View {
 
     private var manualForm: some View {
         VStack(spacing: 10) {
-            TextField(L("Адрес сервера (https://… или http://…)", "Server address (https://… or http://…)"), text: $serverURL)
-                .accessibilityIdentifier("pairURL")
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .font(.system(size: 14))
-                .foregroundStyle(Theme.text)
-                .padding(.horizontal, 14)
-                .frame(height: 46)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(Theme.line2, lineWidth: 0.5)
-                )
-
             HStack(spacing: 8) {
-                TextField("• • • • • •", text: $pairingCode)
-                    .accessibilityIdentifier("pairCode")
-                    .textInputAutocapitalization(.characters)
+                TextField("myagents://pair?…", text: $pairingText)
+                    .accessibilityIdentifier("pairLink")
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .multilineTextAlignment(.center)
-                    .font(.system(size: 16, weight: .medium, design: .monospaced))
+                    .font(.system(size: 14))
                     .foregroundStyle(Theme.text)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 14)
                     .frame(height: 46)
                     .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
@@ -203,7 +187,7 @@ struct PairingView: View {
                     )
 
                 Button {
-                    Task { await pairNow() }
+                    handleScannedString(pairingText)
                 } label: {
                     Group {
                         if isConnecting {
@@ -219,28 +203,7 @@ struct PairingView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("pairButton")
-                .disabled(isConnecting || serverURL.trimmingCharacters(in: .whitespaces).isEmpty || pairingCode.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-
-            if !serverURL.trimmingCharacters(in: .whitespaces).isEmpty {
-                Button {
-                    Task { await checkHealth() }
-                } label: {
-                    HStack(spacing: 6) {
-                        if isCheckingHealth {
-                            SpinningRing(color: Theme.text2, size: 13, lineWidth: 1.8)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 12))
-                        }
-                        Text(L("Проверить адрес", "Check the address"))
-                            .font(.system(size: 13, weight: .medium))
-                    }
-                    .foregroundStyle(Theme.text2)
-                    .padding(.top, 4)
-                }
-                .buttonStyle(.plain)
-                .disabled(isCheckingHealth || isConnecting)
+                .disabled(isConnecting || pairingText.trimmingCharacters(in: .whitespaces).isEmpty)
             }
 
             if let statusMessage {
@@ -257,42 +220,27 @@ struct PairingView: View {
     }
 
     private func handleScannedString(_ raw: String) {
-        if let parsed = PairURIParser.parse(raw) {
-            serverURL = parsed.url
-            pairingCode = parsed.code
+        guard !isConnecting else { return }
+        if let pairing = PairingLink.parse(raw) {
             statusMessage = L("QR-код считан, подключаюсь…", "QR code read, connecting…")
             statusIsError = false
-            Task { await pairNow() }
+            Task { await pairNow(pairing) }
         } else {
-            statusMessage = L("Неверный QR-код. Ожидается формат myagents://pair?url=...&code=...", "Wrong QR code. Expected myagents://pair?url=...&code=...")
+            statusMessage = L(
+                "Это не код привязки My Agents или он от старой версии. Обнови My Agents на ПК и покажи новый QR-код.",
+                "This is not a My Agents pairing code, or it comes from an older version. Update My Agents on the computer and show a new QR code."
+            )
             statusIsError = true
         }
     }
 
-    private func checkHealth() async {
-        isCheckingHealth = true
-        statusMessage = nil
-        defer { isCheckingHealth = false }
-
-        do {
-            let res = try await store.apiClient.checkHealth(baseURL: serverURL)
-            statusIsError = !res.ok
-            statusMessage = res.ok
-                ? L("Сервер доступен: \(res.name) v\(res.version)", "Server is up: \(res.name) v\(res.version)")
-                : L("Сервер ответил ошибкой", "The server replied with an error")
-        } catch {
-            statusIsError = true
-            statusMessage = error.localizedDescription
-        }
-    }
-
-    private func pairNow() async {
+    private func pairNow(_ pairing: PairingLink) async {
         isConnecting = true
-        statusMessage = nil
         defer { isConnecting = false }
 
         do {
-            try await store.pair(baseURL: serverURL, code: pairingCode)
+            try await store.pair(with: pairing)
+            statusMessage = nil
         } catch {
             statusIsError = true
             statusMessage = error.localizedDescription

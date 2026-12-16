@@ -18,7 +18,7 @@ pub(super) fn body_msg_id(req: &HttpRequest) -> Option<String> {
     serde_json::from_slice::<Body>(&req.body).ok().and_then(|b| b.id).filter(|s| !s.is_empty())
 }
 
-fn parse<T: serde::de::DeserializeOwned>(w: &mut TcpStream, req: &HttpRequest) -> Option<T> {
+fn parse<T: serde::de::DeserializeOwned>(w: &mut dyn Write, req: &HttpRequest) -> Option<T> {
     match serde_json::from_slice::<T>(&req.body) {
         Ok(b) => Some(b),
         Err(_) => {
@@ -29,7 +29,7 @@ fn parse<T: serde::de::DeserializeOwned>(w: &mut TcpStream, req: &HttpRequest) -
 }
 
 /// Команда приложению с ответом; при молчании приложения клиент получает 504.
-fn ask_app<T>(w: &mut TcpStream, state: &ServerState, make: impl FnOnce(Sender<T>) -> RemoteCmd) -> Option<T> {
+fn ask_app<T>(w: &mut dyn Write, state: &ServerState, make: impl FnOnce(Sender<T>) -> RemoteCmd) -> Option<T> {
     let (tx, rx) = mpsc::channel();
     state.send_cmd(make(tx));
     match rx.recv_timeout(APP_TIMEOUT) {
@@ -41,7 +41,7 @@ fn ask_app<T>(w: &mut TcpStream, state: &ServerState, make: impl FnOnce(Sender<T
     }
 }
 
-pub(super) fn route(w: &mut TcpStream, req: &HttpRequest, segs: &[&str], state: &ServerState) {
+pub(super) fn route(w: &mut dyn Write, req: &HttpRequest, segs: &[&str], state: &ServerState) {
     if require_auth(req, state, w).is_none() {
         return;
     }
@@ -66,7 +66,7 @@ pub(super) fn route(w: &mut TcpStream, req: &HttpRequest, segs: &[&str], state: 
 
 // ---------- чаты ----------
 
-fn handle_pin(w: &mut TcpStream, req: &HttpRequest, chat_id: &str, state: &ServerState) {
+fn handle_pin(w: &mut dyn Write, req: &HttpRequest, chat_id: &str, state: &ServerState) {
     #[derive(Deserialize)]
     struct Body {
         pinned: bool,
@@ -83,7 +83,7 @@ fn handle_pin(w: &mut TcpStream, req: &HttpRequest, chat_id: &str, state: &Serve
     send_ok(w);
 }
 
-fn handle_take_queued(w: &mut TcpStream, req: &HttpRequest, chat_id: &str, idx: &str, state: &ServerState) {
+fn handle_take_queued(w: &mut dyn Write, req: &HttpRequest, chat_id: &str, idx: &str, state: &ServerState) {
     let Ok(idx) = idx.parse::<usize>() else {
         send_json_err(w, 400, "Bad Request", "invalid queue index");
         return;
@@ -96,7 +96,7 @@ fn handle_take_queued(w: &mut TcpStream, req: &HttpRequest, chat_id: &str, idx: 
     }
 }
 
-fn handle_resend(w: &mut TcpStream, req: &HttpRequest, chat_id: &str, state: &ServerState) {
+fn handle_resend(w: &mut dyn Write, req: &HttpRequest, chat_id: &str, state: &ServerState) {
     #[derive(Deserialize)]
     struct Body {
         #[serde(default)]
@@ -131,7 +131,7 @@ fn handle_resend(w: &mut TcpStream, req: &HttpRequest, chat_id: &str, state: &Se
     }
 }
 
-fn handle_commands(w: &mut TcpStream, req: &HttpRequest, state: &ServerState) {
+fn handle_commands(w: &mut dyn Write, req: &HttpRequest, state: &ServerState) {
     let provider = query_param(&req.query, "provider").and_then(|p| serde_json::from_value::<Provider>(serde_json::Value::String(p)).ok());
     let Some(provider) = provider else {
         send_json_err(w, 400, "Bad Request", "invalid provider");
@@ -151,7 +151,7 @@ fn inside_home(path: &Path) -> Option<PathBuf> {
     canon.starts_with(&home).then_some(canon)
 }
 
-fn handle_list_dirs(w: &mut TcpStream, req: &HttpRequest) {
+fn handle_list_dirs(w: &mut dyn Write, req: &HttpRequest) {
     let start = query_param(&req.query, "path").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(crate::config::home);
     let Some(dir) = inside_home(&start).filter(|d| d.is_dir()) else {
         send_json_err(w, 403, "Forbidden", "folder is outside the home directory");
@@ -175,7 +175,7 @@ fn handle_list_dirs(w: &mut TcpStream, req: &HttpRequest) {
     send_json(w, 200, "OK", &serde_json::json!({ "path": dir.to_string_lossy(), "parent": parent, "dirs": dirs }));
 }
 
-fn handle_mkdir(w: &mut TcpStream, req: &HttpRequest) {
+fn handle_mkdir(w: &mut dyn Write, req: &HttpRequest) {
     #[derive(Deserialize)]
     struct Body {
         path: String,
@@ -198,7 +198,7 @@ fn handle_mkdir(w: &mut TcpStream, req: &HttpRequest) {
     }
 }
 
-fn handle_add_folder(w: &mut TcpStream, req: &HttpRequest, state: &ServerState) {
+fn handle_add_folder(w: &mut dyn Write, req: &HttpRequest, state: &ServerState) {
     #[derive(Deserialize)]
     struct Body {
         path: String,
@@ -220,7 +220,7 @@ fn handle_add_folder(w: &mut TcpStream, req: &HttpRequest, state: &ServerState) 
 
 // ---------- настройки, о программе, плагины ----------
 
-fn handle_settings(w: &mut TcpStream, req: &HttpRequest, state: &ServerState) {
+fn handle_settings(w: &mut dyn Write, req: &HttpRequest, state: &ServerState) {
     #[derive(Deserialize)]
     struct Body {
         #[serde(default)]
@@ -233,7 +233,7 @@ fn handle_settings(w: &mut TcpStream, req: &HttpRequest, state: &ServerState) {
     send_ok(w);
 }
 
-fn handle_about(w: &mut TcpStream) {
+fn handle_about(w: &mut dyn Write) {
     let clis: Vec<_> = Provider::ALL
         .iter()
         .map(|p| serde_json::json!({ "provider": p, "name": p.cli(), "path": p.command().map(|c| c.to_string_lossy().into_owned()) }))
@@ -253,7 +253,7 @@ fn handle_about(w: &mut TcpStream) {
 }
 
 /// Списки берутся из самих CLI и идут несколько секунд: всё происходит в потоке соединения, окно ПК не ждёт.
-fn handle_plugins(w: &mut TcpStream, state: &ServerState) {
+fn handle_plugins(w: &mut dyn Write, state: &ServerState) {
     let Some(accounts) = ask_app(w, state, |reply| RemoteCmd::Accounts { reply }) else { return };
     let rows: Vec<serde_json::Value> = std::thread::scope(|scope| {
         let jobs: Vec<_> = accounts
@@ -283,16 +283,12 @@ fn handle_plugins(w: &mut TcpStream, state: &ServerState) {
 // ---------- загрузка и отдача файлов ----------
 
 /// `POST /api/upload/raw?filename=…` — тело запроса и есть файл (Content-Length или chunked).
-pub(super) fn handle_upload_raw(mut reader: BufReader<TcpStream>, req: &HttpRequest, len: usize, state: &ServerState) {
-    if let Err((status, reason, msg)) = receive_upload(&mut reader, req, len, state) {
-        // Дочитываем немного тела, иначе закрытие сокета оборвёт сам ответ с ошибкой.
-        if !is_chunked(req) {
-            let _ = std::io::copy(&mut (&mut reader).take((len as u64).min(8 * 1024 * 1024)), &mut std::io::sink());
-        }
-        send_json_err(reader.get_mut(), status, reason, &msg);
+/// Пишется на диск по мере прихода кусков, в память целиком не попадает.
+pub(super) fn handle_upload_raw<R: BufRead>(reader: &mut R, w: &mut dyn Write, req: &HttpRequest, len: usize, state: &ServerState) {
+    match receive_upload(reader, req, len, state) {
+        Ok(body) => send_json(w, 200, "OK", &body),
+        Err((status, reason, msg)) => send_json_err(w, status, reason, &msg),
     }
-    let _ = reader.get_mut().flush();
-    let _ = reader.get_mut().shutdown(Shutdown::Write);
 }
 
 fn is_chunked(req: &HttpRequest) -> bool {
@@ -301,7 +297,7 @@ fn is_chunked(req: &HttpRequest) -> bool {
         .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
 }
 
-fn copy_chunked(reader: &mut BufReader<TcpStream>, file: &mut File) -> Result<u64, (u16, &'static str, String)> {
+fn copy_chunked<R: BufRead>(reader: &mut R, file: &mut File) -> Result<u64, (u16, &'static str, String)> {
     let mut total: u64 = 0;
     loop {
         let mut line = String::new();
@@ -326,7 +322,7 @@ fn copy_chunked(reader: &mut BufReader<TcpStream>, file: &mut File) -> Result<u6
         if total.saturating_add(chunk_len as u64) > MAX_RAW_UPLOAD_BYTES {
             return Err((413, "Payload Too Large", "file exceeds 4 GB".into()));
         }
-        let copied = std::io::copy(&mut reader.take(chunk_len as u64), file)
+        let copied = std::io::copy(&mut reader.by_ref().take(chunk_len as u64), file)
             .map_err(|e| (500, "Internal Server Error", format!("write failed: {e}")))?;
         if copied != chunk_len as u64 {
             return Err((400, "Bad Request", "incomplete chunk".into()));
@@ -339,9 +335,8 @@ fn copy_chunked(reader: &mut BufReader<TcpStream>, file: &mut File) -> Result<u6
     }
 }
 
-fn receive_upload(reader: &mut BufReader<TcpStream>, req: &HttpRequest, len: usize, state: &ServerState) -> Result<(), (u16, &'static str, String)> {
-    let token = bearer_token(&req.headers).unwrap_or("");
-    if state.authenticate(token).is_none() {
+fn receive_upload<R: BufRead>(reader: &mut R, req: &HttpRequest, len: usize, state: &ServerState) -> Result<serde_json::Value, (u16, &'static str, String)> {
+    if state.device_by_key(&req.client_key).is_none() {
         return Err((401, "Unauthorized", "unauthorized".into()));
     }
     let chunked = is_chunked(req);
@@ -355,14 +350,13 @@ fn receive_upload(reader: &mut BufReader<TcpStream>, req: &HttpRequest, len: usi
     let dest = dir.join(format!("{}_{}", uuid::Uuid::new_v4(), safe_name));
     let part = dest.with_extension("part");
 
-    send_continue_if_asked(reader, req);
     let written_bytes: Result<u64, (u16, &'static str, String)> = File::create(&part)
         .map_err(fail)
         .and_then(|mut file| {
             if chunked {
                 copy_chunked(reader, &mut file)
             } else {
-                match std::io::copy(&mut reader.take(len as u64), &mut file) {
+                match std::io::copy(&mut reader.by_ref().take(len as u64), &mut file) {
                     Ok(n) if n == len as u64 => Ok(n),
                     Ok(_) => Err((400, "Bad Request", "incomplete body".into())),
                     Err(e) => Err(fail(e)),
@@ -377,8 +371,7 @@ fn receive_upload(reader: &mut BufReader<TcpStream>, req: &HttpRequest, len: usi
         }
     };
     std::fs::rename(&part, &dest).map_err(fail)?;
-    send_json(reader.get_mut(), 200, "OK", &serde_json::json!({ "path": dest.to_string_lossy(), "name": safe_name, "size": size }));
-    Ok(())
+    Ok(serde_json::json!({ "path": dest.to_string_lossy(), "name": safe_name, "size": size }))
 }
 
 /// Файлы, на которые ссылается переписка: ПК их уже показывает, значит и телефону их можно открыть,
@@ -402,7 +395,7 @@ fn referenced_in_chats(canon: &Path, state: &ServerState) -> bool {
     })
 }
 
-pub(super) fn handle_get_file(w: &mut TcpStream, req: &HttpRequest, state: &ServerState) {
+pub(super) fn handle_get_file(w: &mut dyn Write, req: &HttpRequest, state: &ServerState) {
     let Some(path_str) = query_param(&req.query, "path").filter(|s| !s.is_empty()) else {
         send_json_err(w, 400, "Bad Request", "missing path");
         return;
@@ -459,7 +452,7 @@ fn parse_range(header: &str, len: u64) -> Option<Result<(u64, u64), ()>> {
     Some(Ok(range))
 }
 
-fn send_file(w: &mut TcpStream, path: &Path, range: Option<&str>) -> std::io::Result<()> {
+fn send_file(w: &mut dyn Write, path: &Path, range: Option<&str>) -> std::io::Result<()> {
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
     let content_type = content_type_for(path);

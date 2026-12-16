@@ -164,14 +164,12 @@ struct PairRequest: Codable {
 
 struct PairResponse: Codable {
     let deviceId: String
-    let token: String
     let serverName: String
     let discoveryTopic: String?
     let discoveryKey: String?
 
     enum CodingKeys: String, CodingKey {
         case deviceId = "device_id"
-        case token
         case serverName = "server_name"
         case discoveryTopic = "discovery_topic"
         case discoveryKey = "discovery_key"

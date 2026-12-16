@@ -2,21 +2,6 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-enum PairURIParser {
-    static func parse(_ raw: String) -> (url: String, code: String)? {
-        guard let components = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-              components.scheme?.lowercased() == "myagents",
-              components.host?.lowercased() == "pair",
-              let queryItems = components.queryItems else {
-            return nil
-        }
-        let serverURL = queryItems.first(where: { $0.name == "url" })?.value ?? ""
-        let code = queryItems.first(where: { $0.name == "code" })?.value ?? ""
-        guard !serverURL.isEmpty, !code.isEmpty else { return nil }
-        return (serverURL, code)
-    }
-}
-
 struct QRScannerOverlay: View {
     @Environment(\.appLanguage) private var _lang
     let onScanned: (String) -> Void

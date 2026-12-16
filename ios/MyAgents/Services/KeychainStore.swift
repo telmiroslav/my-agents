@@ -1,110 +1,103 @@
+import CryptoKit
 import Foundation
 import Security
 
-struct StoredCredentials: Equatable {
-    var serverURL: String
-    var token: String
+/// Всё, что нужно, чтобы связаться с ПК.
+struct StoredCredentials: Equatable, Codable {
+    /// Постоянный открытый ключ ПК из QR-кода (32 байта).
+    var serverKey: Data
+    /// Секретный ключ этого телефона (32 байта). Из Keychain не уходит ни в iCloud, ни в резервные копии.
+    var phoneKey: Data
     var deviceId: String
     var serverName: String
+    /// Адреса ПК в локальной сети вида `192.168.1.42:8787`.
+    var lanHosts: [String]
+    var tunnelURL: String?
     var discoveryTopic: String?
     var discoveryKey: String?
+
+    var linkKeys: LinkKeys? {
+        guard serverKey.count == 32,
+              let phone = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: phoneKey) else {
+            return nil
+        }
+        return LinkKeys(serverKey: serverKey, phoneKey: phone)
+    }
+
+    var endpoints: LinkEndpoints {
+        LinkEndpoints(lanHosts: lanHosts, tunnelURL: tunnelURL)
+    }
+
+    var discovery: (topic: String, key: String)? {
+        guard let topic = discoveryTopic, !topic.isEmpty, let key = discoveryKey, !key.isEmpty else { return nil }
+        return (topic, key)
+    }
 }
 
 final class KeychainStore {
     private let service = "com.myagents.ios.credentials"
-
-    private enum Key: String {
-        case serverURL = "server_url"
-        case token = "bearer_token"
-        case deviceId = "device_id"
-        case serverName = "server_name"
-        case discoveryTopic = "discovery_topic"
-        case discoveryKey = "discovery_key"
-    }
+    private let account = "credentials_v2"
+    /// Записи старых версий с токеном: к сквозному шифрованию они не подходят.
+    private let legacyAccounts = ["server_url", "bearer_token", "device_id", "server_name", "discovery_topic", "discovery_key"]
 
     func loadCredentials() -> StoredCredentials? {
-        guard
-            let url = read(key: .serverURL), !url.isEmpty,
-            let token = read(key: .token), !token.isEmpty
-        else {
+        guard let data = read(account: account),
+              let creds = try? JSONDecoder().decode(StoredCredentials.self, from: data),
+              creds.linkKeys != nil else {
+            for legacy in legacyAccounts {
+                delete(account: legacy)
+            }
             return nil
         }
-        let deviceId = read(key: .deviceId) ?? ""
-        let serverName = read(key: .serverName) ?? "My Agents"
-        let discoveryTopic = read(key: .discoveryTopic)
-        let discoveryKey = read(key: .discoveryKey)
-        return StoredCredentials(
-            serverURL: url,
-            token: token,
-            deviceId: deviceId,
-            serverName: serverName,
-            discoveryTopic: discoveryTopic,
-            discoveryKey: discoveryKey
-        )
+        return creds
     }
 
     func saveCredentials(_ creds: StoredCredentials) {
-        save(creds.serverURL, forKey: .serverURL)
-        save(creds.token, forKey: .token)
-        save(creds.deviceId, forKey: .deviceId)
-        save(creds.serverName, forKey: .serverName)
-        if let topic = creds.discoveryTopic, !topic.isEmpty {
-            save(topic, forKey: .discoveryTopic)
-        } else {
-            delete(key: .discoveryTopic)
-        }
-        if let key = creds.discoveryKey, !key.isEmpty {
-            save(key, forKey: .discoveryKey)
-        } else {
-            delete(key: .discoveryKey)
-        }
+        guard let data = try? JSONEncoder().encode(creds) else { return }
+        save(data, account: account)
     }
 
     func clearCredentials() {
-        delete(key: .serverURL)
-        delete(key: .token)
-        delete(key: .deviceId)
-        delete(key: .serverName)
-        delete(key: .discoveryTopic)
-        delete(key: .discoveryKey)
+        delete(account: account)
+        for legacy in legacyAccounts {
+            delete(account: legacy)
+        }
     }
 
-    private func save(_ value: String, forKey key: Key) {
-        let data = Data(value.utf8)
+    private func save(_ data: Data, account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: key.rawValue
+            kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
 
         var attrs = query
         attrs[kSecValueData as String] = data
-        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        // Только это устройство: ключ телефона не попадёт в резервную копию и на другой iPhone.
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(attrs as CFDictionary, nil)
     }
 
-    private func read(key: Key) -> String? {
+    private func read(account: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: key.rawValue,
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
-            return nil
-        }
-        return String(data: data, encoding: .utf8)
+        guard status == errSecSuccess else { return nil }
+        return result as? Data
     }
 
-    private func delete(key: Key) {
+    private func delete(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: key.rawValue
+            kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
     }

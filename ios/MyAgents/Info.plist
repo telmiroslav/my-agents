@@ -43,7 +43,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID защищает доступ к вашим чатам и токенам подключения</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Доступ к локальной сети нужен для подключения к My Agents на вашем ПК по Wi-Fi или Tailscale</string>
+	<string>Доступ к локальной сети нужен, чтобы дома связываться с My Agents на ПК напрямую по Wi-Fi. Связь зашифрована в обоих случаях.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Микрофон нужен, чтобы надиктовывать сообщения агентам голосом</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

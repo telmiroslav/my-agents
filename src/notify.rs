@@ -41,10 +41,8 @@ impl NotifyKind {
 pub struct NotifyEvent {
     pub kind: NotifyKind,
     pub title: String,
-    pub subtitle: Option<String>,
     pub body: String,
     pub chat_id: Option<String>,
-    pub folder: Option<String>,
 }
 
 pub struct Notifier {
@@ -98,14 +96,7 @@ impl Notifier {
             let apns = Arc::clone(&self.apns);
             let apns_cfg = remote_cfg.apns.clone();
             let devices = remote_cfg.devices.clone();
-            let payload = ApnsPayload {
-                title: ev.title,
-                subtitle: ev.subtitle,
-                body: truncate_body(&ev.body, MAX_DESKTOP_BODY_CHARS),
-                chat_id: ev.chat_id,
-                folder: ev.folder,
-                kind: ev.kind.as_str().to_string(),
-            };
+            let payload = private_push(ev.kind, ev.chat_id);
             std::thread::spawn(move || {
                 let _ = apns.send_all(&apns_cfg, &devices, &payload);
             });
@@ -228,6 +219,27 @@ fn spawn_desktop_notify(
             .stderr(Stdio::null());
         let _ = cmd.status();
     });
+}
+
+/// Пуш идёт через серверы Apple, поэтому в нём нет ни текста переписки, ни названий чатов,
+/// ни путей: только вид события и id чата, чтобы по нажатию открыть нужный чат. Всё остальное
+/// телефон получает уже по зашифрованному соединению.
+fn private_push(kind: NotifyKind, chat_id: Option<String>) -> ApnsPayload {
+    let body = match kind {
+        NotifyKind::Reply => crate::i18n::t("Агент ответил", "The agent replied"),
+        NotifyKind::Approval => crate::i18n::t("Агент просит разрешение", "The agent asks for permission"),
+        NotifyKind::Ask => crate::i18n::t("Агент задал вопрос", "The agent asked a question"),
+        NotifyKind::Error => crate::i18n::t("Ошибка в чате", "An error in a chat"),
+        NotifyKind::Test => crate::i18n::t("Тестовое push-уведомление", "Test push notification"),
+    };
+    ApnsPayload {
+        title: "My Agents".into(),
+        subtitle: None,
+        body: body.into(),
+        chat_id,
+        folder: None,
+        kind: kind.as_str().to_string(),
+    }
 }
 
 #[cfg(test)]

@@ -7,8 +7,10 @@ use super::*;
 use crate::proto::{PlanItem, PlanStatus};
 use crate::store::{Part, ToolStatus};
 
-/// Токен и код только для тестового сервера: те же строки знают UI-тесты.
-const TOKEN: &str = "0000000000000000000000000000000000000000000000000000000000000001";
+/// Выдуманные ключи и код только для тестового сервера: те же значения знают UI-тесты
+/// (`MyAgentsUITests.swift`) и тест совместимости шифра (`e2e::tests::cross_platform_vector`).
+const SERVER_SECRET: [u8; 32] = [0x11; 32];
+const PHONE_SECRET: [u8; 32] = [0x22; 32];
 const CODE: &str = "UITEST234567";
 
 struct Chat {
@@ -523,17 +525,14 @@ fn arm_pairing(srv: &RemoteServer) {
     *srv.inner.pairing.lock().unwrap_or_else(|e| e.into_inner()) = Some(session);
 }
 
-#[test]
-#[ignore = "запускает сервер для UI-тестов iOS и ждёт запросов"]
-fn ui_fixture_server() {
-    let port: u16 = std::env::var("MYAGENTS_FIXTURE_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(18787);
-    let seconds: u64 = std::env::var("MYAGENTS_FIXTURE_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(3600);
+/// Поднимает тестовый сервер с выдуманными папками и чатами на `127.0.0.1:port`.
+fn start_fixture(port: u16) -> (RemoteServer, Fixture, mpsc::Receiver<RemoteCmd>) {
     let home = std::env::temp_dir().join(format!("myagents-fixture-{port}"));
     let _ = std::fs::remove_dir_all(&home);
     for dir in ["projects/my-agents", "projects/site", "projects/sandbox", "scratch"] {
         std::fs::create_dir_all(home.join(dir)).expect("fixture folders");
     }
-    // Тест запускают один, по имени: подмена окружения никому не мешает.
+    // Эти тесты запускают по одному, по имени: подмена окружения никому не мешает.
     for name in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
         std::env::set_var(name, &home);
     }
@@ -542,31 +541,89 @@ fn ui_fixture_server() {
         id: "uitest".into(),
         name: "UI test".into(),
         platform: "ios".into(),
-        token: TOKEN.into(),
+        public_key: e2e::to_hex(&e2e::KeyPair::from_secret(PHONE_SECRET).public()),
         paired_at: Utc::now(),
         apns_token: None,
         apns_sandbox: false,
         muted_kinds: vec![],
     };
     // Данные готовим до запуска: иначе первые запросы увидят пустой сервер.
-    let mut fixture = Fixture::new(home.clone());
+    let fixture = Fixture::new(home.clone());
     let (tx, rx) = mpsc::channel();
-    let srv = RemoteServer::start("127.0.0.1", port, vec![device], tx, egui::Context::default()).expect("fixture server");
-    srv.sync_allowed_roots(vec![home.clone()]);
+    let server_key = e2e::KeyPair::from_secret(SERVER_SECRET);
+    let srv = RemoteServer::start_with("127.0.0.1", port, vec![device], tx, egui::Context::default(), server_key, None)
+        .expect("fixture server");
+    srv.sync_allowed_roots(vec![home]);
     arm_pairing(&srv);
     fixture.publish(&srv);
-    println!("fixture server ready on {}", srv.local_addr());
+    (srv, fixture, rx)
+}
 
-    let deadline = Instant::now() + StdDuration::from_secs(seconds);
-    while Instant::now() < deadline {
-        match rx.recv_timeout(StdDuration::from_millis(500)) {
+/// Отвечает на команды сервера, пока `running()` возвращает `true`.
+fn serve_fixture(srv: &RemoteServer, fixture: &mut Fixture, rx: &mpsc::Receiver<RemoteCmd>, running: impl Fn() -> bool) {
+    while running() {
+        match rx.recv_timeout(StdDuration::from_millis(100)) {
             Ok(cmd) => {
-                fixture.handle(cmd, &srv);
-                fixture.publish(&srv);
+                fixture.handle(cmd, srv);
+                fixture.publish(srv);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+}
+
+fn fixture_port(default: u16) -> u16 {
+    std::env::var("MYAGENTS_FIXTURE_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
+#[test]
+#[ignore = "запускает сервер для UI-тестов iOS и ждёт запросов"]
+fn ui_fixture_server() {
+    let port = fixture_port(18787);
+    let seconds: u64 = std::env::var("MYAGENTS_FIXTURE_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(3600);
+    let (srv, mut fixture, rx) = start_fixture(port);
+    println!(
+        "fixture server ready on {}, pairing link {}",
+        srv.local_addr(),
+        pairing_uri(&srv.server_public_key(), CODE, None, &[format!("127.0.0.1:{port}")])
+    );
+    let deadline = Instant::now() + StdDuration::from_secs(seconds);
+    serve_fixture(&srv, &mut fixture, &rx, || Instant::now() < deadline);
     srv.stop();
+}
+
+/// Снимает ответы тестового сервера для юнит-тестов iOS через тот же шифрованный канал,
+/// что у телефона. Запускает `ios/tools/make-fixtures.sh`.
+#[test]
+#[ignore = "пишет фикстуры iOS в папку из MYAGENTS_FIXTURE_OUT"]
+fn dump_ios_fixtures() {
+    let out = PathBuf::from(std::env::var("MYAGENTS_FIXTURE_OUT").expect("MYAGENTS_FIXTURE_OUT"));
+    std::fs::create_dir_all(&out).expect("fixture output folder");
+    let (srv, mut fixture, rx) = start_fixture(fixture_port(18788));
+    let addr = srv.local_addr();
+    let server_key = srv.server_public_key();
+    let worker = std::thread::spawn(move || {
+        let mut client = session::client::Client::connect(addr, &server_key, &e2e::KeyPair::from_secret(PHONE_SECRET))
+            .expect("connect to fixture server");
+        for (name, path) in [
+            ("state", "/api/state"),
+            ("chat_demo", "/api/chats/demo"),
+            ("chat_approve", "/api/chats/approve"),
+            ("chat_ask", "/api/chats/ask"),
+            ("chat_options", "/api/chats/options"),
+            ("about", "/api/about"),
+            ("commands", "/api/commands?provider=claude"),
+        ] {
+            let resp = client.request("GET", path, None);
+            assert_eq!(resp.status, 200, "{path}: {}", resp.text());
+            std::fs::write(out.join(format!("{name}.json")), &resp.body).expect("write fixture");
+        }
+    });
+    serve_fixture(&srv, &mut fixture, &rx, || !worker.is_finished());
+    let result = worker.join();
+    srv.stop();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
 }

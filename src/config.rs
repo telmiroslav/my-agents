@@ -196,8 +196,11 @@ pub struct PairedDevice {
     pub name: String,
     #[serde(default)]
     pub platform: String,
-    /// 256-битный hex-токен доступа (хранится в конфиге с правами 0600).
-    pub token: String,
+    /// Постоянный открытый ключ X25519 телефона (hex). Им телефон доказывает, кто он, при каждом
+    /// подключении; секретная часть есть только на самом телефоне. Записи старых версий с
+    /// токеном вместо ключа не подходят к новому шифрованию и отбрасываются при запуске.
+    #[serde(default)]
+    pub public_key: String,
     pub paired_at: chrono::DateTime<chrono::Utc>,
     #[serde(default)]
     pub apns_token: Option<String>,
@@ -235,20 +238,18 @@ fn default_bundle_id() -> String {
 pub struct RemoteConfig {
     #[serde(default)]
     pub enabled: bool,
-    /// Встроенный интернет-туннель (поднимается и закрывается вместе с my-agents, без VPN и доп. приложений на iPhone).
-    #[serde(default = "yes")]
-    pub tunnel: bool,
     /// Постоянный 32-байтный секрет (hex) для шифрования адреса туннеля, чтобы iPhone переподключался сам без повторного QR.
     #[serde(default)]
     pub tunnel_secret: String,
+    /// Секретный ключ X25519 этого ПК (hex) для сквозного шифрования с телефоном. Его открытая часть
+    /// уходит телефону в QR-коде. Новый ключ — значит, все телефоны придётся привязать заново.
+    #[serde(default)]
+    pub server_key: String,
     /// Адрес привязки сокета: по умолчанию "0.0.0.0" (доступ по локальной сети и через встроенный туннель).
     #[serde(default = "default_remote_bind")]
     pub bind: String,
     #[serde(default = "default_remote_port")]
     pub port: u16,
-    /// Явный адрес ПК для QR-кода; если пусто — используется встроенный HTTPS-туннель или локальный адрес.
-    #[serde(default)]
-    pub public_url: String,
     #[serde(default)]
     pub devices: Vec<PairedDevice>,
     #[serde(default)]
@@ -267,11 +268,10 @@ impl Default for RemoteConfig {
     fn default() -> Self {
         RemoteConfig {
             enabled: false,
-            tunnel: true,
             tunnel_secret: String::new(),
+            server_key: String::new(),
             bind: default_remote_bind(),
             port: default_remote_port(),
-            public_url: String::new(),
             devices: vec![],
             apns: ApnsConfig::default(),
         }
@@ -333,7 +333,7 @@ pub struct Config {
     /// «разрешать всё» у Gemini не переезжает на Claude и GPT.
     #[serde(default)]
     pub provider_modes: std::collections::HashMap<String, crate::proto::Mode>,
-    /// Встроенный сервер удалённого доступа (iPhone / Tailscale / LAN) и привязанные устройства.
+    /// Встроенный сервер удалённого доступа для iPhone (локальная сеть и туннель, всё со сквозным шифрованием) и привязанные устройства.
     #[serde(default)]
     pub remote: RemoteConfig,
     /// Уведомления на десктоп и iPhone.
