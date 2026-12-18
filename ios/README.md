@@ -24,15 +24,25 @@ not available. A paid Apple Developer membership removes both limits and enables
 
 ## 3. Push notifications (optional)
 
-The app already declares `aps-environment` and the `remote-notification` background mode.
+The app already declares the `aps-environment` entitlement.
+All notification toggles live in the iOS app (**Settings → Notifications**); no push toggles
+or APNs keys are needed in the desktop app UI.
 
-1. In **Signing & Capabilities**, make sure **Push Notifications** is present.
-2. In the [Apple Developer portal](https://developer.apple.com/account/resources/authkeys/list),
-   create a key with **Apple Push Notifications service (APNs)** and download
-   `AuthKey_XXXXXXXXXX.p8` (it can be downloaded only once).
-3. In the desktop app's remote access settings (or `~/.config/my-agents/config.json`), set
-   the key path, **Key ID**, **Team ID** and your **Bundle ID**.
-4. In the iOS app, open **Settings → Push notifications (APNs)** and allow notifications.
+### App Store / shared build (Cloudflare Worker Push Relay)
+
+1. Deploy `push-relay/` to Cloudflare Workers (free tier) and store your Apple `.p8` key,
+   `Key ID`, `Team ID`, and `Bundle ID` as Worker secrets — see [push-relay/README.md](../push-relay/README.md).
+2. Point the desktop app at the deployed Worker URL (`DEFAULT_PUSH_RELAY_URL` in
+   `src/remote/apns.rs`, `MY_AGENTS_PUSH_RELAY_URL`, or `remote.apns.relay_url` in
+   `~/.config/my-agents/config.json`).
+3. In the iOS app, open **Settings → Notifications → Push notifications (APNs)** and allow
+   notifications.
+
+### Own Xcode build (direct `.p8`, no Worker)
+
+If you build the iOS app only for yourself under your own Apple Developer account, you can
+configure direct APNs delivery in `~/.config/my-agents/config.json` under `remote.apns`
+(`key_path`, `key_id`, `team_id`, `bundle_id`).
 
 Debug builds from Xcode use the APNs sandbox, TestFlight and release builds use production;
 the app tells the server which one to use.

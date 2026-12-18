@@ -47,7 +47,8 @@ dependencies.
   Cloudflare quick tunnel that starts and stops with the app. The current tunnel address is
   published encrypted through [ntfy.sh](https://ntfy.sh), so the phone reconnects after a
   restart without a new QR code.
-- Optional push notifications through APNs with your own Apple Developer key.
+- Push notifications to locked iPhones via a stateless Cloudflare Worker push relay (`push-relay/`),
+  carrying only the event kind and chat id (no chat content), controlled directly from the iPhone app.
 - iOS 17+ client: chats, approvals, questions, model picker, attachments, limits.
 
 ## How it works
@@ -78,7 +79,7 @@ Where data lives:
 - Optional: `ffmpeg`/`ffprobe` (audio and video), `pdftoppm` (PDF previews),
   `wl-clipboard` (clipboard images), `notify-send` (notifications), `uv` or `python3`
   (dictation; a private venv is created on first use), `cloudflared` (downloaded
-  automatically if missing), `curl` and `openssl` (APNs).
+  automatically if missing), `curl` (push relay) and `openssl` (optional direct `.p8` APNs).
 - **Settings → Browser** talks to an external Chromium bridge that is not part of this
   repository; point `MY_AGENTS_BROWSER_MCP_DIR` at its folder (default
   `~/.local/share/my-agents/browser-mcp`).
@@ -112,9 +113,10 @@ See [ios/README.md](ios/README.md) for building, signing, push notifications and
 ```
 src/            desktop app (Rust)
   proto/        drivers for claude / codex / agy
-  remote/       end-to-end encrypted server, QR pairing, tunnel, APNs
+  remote/       end-to-end encrypted server, QR pairing, tunnel, push sender
   ui/           egui interface
 ios/            SwiftUI client, tests, XcodeGen spec, Mac build scripts
+push-relay/     stateless Cloudflare Worker forwarding fixed-copy pushes to Apple APNs
 assets/         icons and .desktop entry
 vendor/         patched copy of egui_commonmark
 ```

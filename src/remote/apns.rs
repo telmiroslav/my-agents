@@ -1,4 +1,5 @@
-//! Direct Apple Push Notification service (APNs) HTTP/2 sender using ES256 JWT + `openssl` + `curl`.
+//! iPhone push notification sender: Cloudflare Worker Push Relay (default) or direct Apple APNs
+//! HTTP/2 using ES256 JWT + `openssl` + `curl` (optional self-hosted `.p8` mode).
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -11,7 +12,12 @@ use crate::config::{ApnsConfig, PairedDevice};
 
 const JWT_TTL: Duration = Duration::from_secs(50 * 60);
 
-/// Notification payload sent to Apple APNs.
+/// Built-in Cloudflare Worker Push Relay URL for official App Store builds.
+/// Can be overridden at compile time (`MY_AGENTS_PUSH_RELAY_URL`), runtime env
+/// (`MY_AGENTS_PUSH_RELAY_URL`), or in `~/.config/my-agents/config.json` (`remote.apns.relay_url`).
+pub const DEFAULT_PUSH_RELAY_URL: &str = "https://my-agents-push.my-agents-push-relay.workers.dev";
+
+/// Notification payload dispatched to the Push Relay or direct APNs.
 #[derive(Debug, Clone)]
 pub struct ApnsPayload {
     pub title: String,
@@ -20,6 +26,52 @@ pub struct ApnsPayload {
     pub chat_id: Option<String>,
     pub folder: Option<String>,
     pub kind: String,
+    pub lang: String,
+}
+
+#[derive(Serialize)]
+struct RelayPushRequest<'a> {
+    token: &'a str,
+    sandbox: bool,
+    kind: &'a str,
+    lang: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_id: Option<&'a str>,
+}
+
+/// Resolves the active Push Relay base URL: config override -> runtime env -> compile-time env -> default.
+pub fn resolve_relay_url(cfg: &ApnsConfig) -> Option<String> {
+    let from_cfg = cfg.relay_url.trim();
+    if !from_cfg.is_empty() {
+        return Some(from_cfg.to_string());
+    }
+    if let Ok(env_val) = std::env::var("MY_AGENTS_PUSH_RELAY_URL") {
+        let t = env_val.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
+        }
+    }
+    if let Some(baked) = option_env!("MY_AGENTS_PUSH_RELAY_URL") {
+        let t = baked.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
+        }
+    }
+    let def = DEFAULT_PUSH_RELAY_URL.trim();
+    if !def.is_empty() {
+        return Some(def.to_string());
+    }
+    None
+}
+
+/// Returns true when local `.p8` direct-APNs mode is configured in `config.json`.
+pub fn is_direct_configured(cfg: &ApnsConfig) -> bool {
+    !cfg.key_path.trim().is_empty()
+}
+
+/// Returns true when push notifications can be delivered (via direct `.p8` or Push Relay).
+pub fn is_configured(cfg: &ApnsConfig) -> bool {
+    !cfg.disabled && (is_direct_configured(cfg) || resolve_relay_url(cfg).is_some())
 }
 
 /// APNs client that signs ES256 provider JWTs (cached 50 min) and delivers pushes over HTTP/2 via `curl`.
@@ -57,7 +109,7 @@ impl ApnsClient {
         Self::default()
     }
 
-    /// Sends a push notification to a single device token.
+    /// Sends a push notification to a single device token (via local `.p8` if set, otherwise via Push Relay).
     pub fn send_to_device(
         &self,
         cfg: &ApnsConfig,
@@ -65,7 +117,28 @@ impl ApnsClient {
         sandbox: bool,
         payload: &ApnsPayload,
     ) -> Result<(), String> {
+        if cfg.disabled {
+            return Err("Push notifications are disabled in config".into());
+        }
         validate_apns_token(apns_token)?;
+
+        if is_direct_configured(cfg) {
+            return self.send_direct(cfg, apns_token, sandbox, payload);
+        }
+        if let Some(relay_base) = resolve_relay_url(cfg) {
+            return send_via_relay(&relay_base, apns_token, sandbox, payload);
+        }
+        Err("Push relay URL is not configured".into())
+    }
+
+    /// Sends a push directly to Apple APNs using a local `.p8` key.
+    fn send_direct(
+        &self,
+        cfg: &ApnsConfig,
+        apns_token: &str,
+        sandbox: bool,
+        payload: &ApnsPayload,
+    ) -> Result<(), String> {
         if cfg.bundle_id.trim().is_empty() {
             return Err("APNs bundle_id is empty".into());
         }
@@ -190,6 +263,84 @@ impl ApnsClient {
 /// Не выключен ли этот вид уведомлений на самом устройстве.
 fn wants(dev: &PairedDevice, kind: &str) -> bool {
     !dev.muted_kinds.iter().any(|k| k == kind)
+}
+
+fn build_relay_endpoint(base: &str) -> Result<String, String> {
+    let trimmed = base.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("Push relay URL is empty".into());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Push relay URL contains invalid whitespace or control characters".into());
+    }
+    let allowed_scheme = trimmed.starts_with("https://")
+        || trimmed.starts_with("http://127.0.0.1")
+        || trimmed.starts_with("http://localhost")
+        || trimmed.starts_with("http://[::1]");
+    if !allowed_scheme {
+        return Err("Push relay URL must use https://".into());
+    }
+    if trimmed.ends_with("/v1/push") {
+        Ok(trimmed.to_string())
+    } else {
+        Ok(format!("{trimmed}/v1/push"))
+    }
+}
+
+fn send_via_relay(
+    relay_base: &str,
+    apns_token: &str,
+    sandbox: bool,
+    payload: &ApnsPayload,
+) -> Result<(), String> {
+    let endpoint = build_relay_endpoint(relay_base)?;
+    let lang = if payload.lang == "ru" { "ru" } else { "en" };
+    let body = RelayPushRequest {
+        token: apns_token,
+        sandbox,
+        kind: &payload.kind,
+        lang,
+        chat_id: payload.chat_id.as_deref().filter(|s| !s.is_empty()),
+    };
+    let json_body =
+        serde_json::to_string(&body).map_err(|e| format!("failed to serialize push relay body: {e}"))?;
+
+    let output = Command::new("curl")
+        .args([
+            "-sS",
+            "-w",
+            "\n%{http_code}",
+            "--max-time",
+            "10",
+            "-H",
+            "Content-Type: application/json",
+            "--data-raw",
+            &json_body,
+            &endpoint,
+        ])
+        .output()
+        .map_err(|e| format!("failed to run curl: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!("curl failed ({}): {stderr}", output.status));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (resp_body, status) = match stdout.rsplit_once('\n') {
+        Some((b, s)) => (b.trim(), s.trim()),
+        None => ("", stdout.trim()),
+    };
+
+    if status == "200" {
+        Ok(())
+    } else {
+        let detail = serde_json::from_str::<serde_json::Value>(resp_body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
+            .unwrap_or_else(|| resp_body.to_string());
+        Err(format!("Push relay HTTP {status}: {detail}"))
+    }
 }
 
 fn validate_apns_token(token: &str) -> Result<(), String> {
@@ -445,7 +596,8 @@ mod tests {
         assert!(status.success(), "openssl ecparam failed");
 
         let cfg = ApnsConfig {
-            enabled: true,
+            relay_url: String::new(),
+            disabled: false,
             key_path: key_path.to_string_lossy().into_owned(),
             key_id: "TEST123456".into(),
             team_id: "TEAM987654".into(),
@@ -484,5 +636,164 @@ mod tests {
         assert_eq!(base64url(b"fooba"), "Zm9vYmE");
         assert_eq!(base64url(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
+    }
+
+    #[test]
+    fn relay_endpoint_validation() {
+        assert_eq!(
+            build_relay_endpoint("https://push.example.com").unwrap(),
+            "https://push.example.com/v1/push"
+        );
+        assert_eq!(
+            build_relay_endpoint("https://push.example.com/").unwrap(),
+            "https://push.example.com/v1/push"
+        );
+        assert_eq!(
+            build_relay_endpoint("https://push.example.com/v1/push/").unwrap(),
+            "https://push.example.com/v1/push"
+        );
+        assert_eq!(
+            build_relay_endpoint("http://127.0.0.1:8787").unwrap(),
+            "http://127.0.0.1:8787/v1/push"
+        );
+        assert!(build_relay_endpoint("http://example.com").is_err());
+        assert!(build_relay_endpoint("https://push.example.com\nX-Evil: 1").is_err());
+        assert!(build_relay_endpoint("").is_err());
+    }
+
+    #[test]
+    fn legacy_apns_config_with_enabled_field_deserializes() {
+        let cfg: ApnsConfig = serde_json::from_str(
+            r#"{"enabled":false,"key_path":"","key_id":"","team_id":"","bundle_id":"com.myagents.ios","sandbox":false}"#,
+        )
+        .unwrap();
+        assert!(!cfg.disabled);
+        assert!(cfg.relay_url.is_empty());
+        assert!(cfg.key_path.is_empty());
+        assert_eq!(cfg.bundle_id, "com.myagents.ios");
+    }
+
+    #[test]
+    fn relay_delivery_over_local_http_server() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                match stream.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let headers = String::from_utf8_lossy(&buf[..pos]);
+                            let content_len = headers
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        v.trim().parse::<usize>().ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or(0);
+                            if buf.len() >= pos + 4 + content_len {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+            stream.write_all(resp.as_bytes()).unwrap();
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+
+        let tok = "0123456789abcdef".repeat(4);
+        let dev: PairedDevice = serde_json::from_str(&format!(
+            r#"{{"id":"d1","name":"iPhone","public_key":"k","paired_at":"2026-01-01T00:00:00Z","apns_token":"{tok}","apns_sandbox":true}}"#
+        ))
+        .unwrap();
+        let cfg = ApnsConfig {
+            relay_url: format!("http://127.0.0.1:{port}"),
+            ..ApnsConfig::default()
+        };
+        let payload = ApnsPayload {
+            title: "My Agents".into(),
+            subtitle: None,
+            body: "Secret chat body MUST NOT be sent to relay".into(),
+            chat_id: Some("chat-99".into()),
+            folder: Some("/secret/path".into()),
+            kind: "reply".into(),
+            lang: "ru".into(),
+        };
+
+        let client = ApnsClient::new();
+        let results = client.send_all(&cfg, &[dev], &payload);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].1.is_ok(), "unexpected error: {:?}", results[0].1);
+
+        let raw_req = server.join().unwrap();
+        assert!(raw_req.starts_with("POST /v1/push HTTP/1."), "got: {raw_req}");
+        let body_str = raw_req.split_once("\r\n\r\n").unwrap().1;
+        let json: serde_json::Value = serde_json::from_str(body_str).unwrap();
+        assert_eq!(json["token"], tok);
+        assert_eq!(json["sandbox"], true);
+        assert_eq!(json["kind"], "reply");
+        assert_eq!(json["lang"], "ru");
+        assert_eq!(json["chat_id"], "chat-99");
+        assert!(json.get("body").is_none(), "body must never be sent to relay");
+        assert!(json.get("title").is_none(), "title must never be sent to relay");
+        assert!(json.get("folder").is_none(), "folder must never be sent to relay");
+    }
+
+    #[test]
+    fn relay_maps_error_status_from_server() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut tmp = [0u8; 2048];
+            let _ = stream.read(&mut tmp);
+            let body = r#"{"ok":false,"error":"Unregistered","unregister":true}"#;
+            let resp = format!(
+                "HTTP/1.1 410 Gone\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let tok = "abcdef0123456789".repeat(4);
+        let cfg = ApnsConfig {
+            relay_url: format!("http://127.0.0.1:{port}"),
+            ..ApnsConfig::default()
+        };
+        let payload = ApnsPayload {
+            title: "My Agents".into(),
+            subtitle: None,
+            body: String::new(),
+            chat_id: None,
+            folder: None,
+            kind: "test".into(),
+            lang: "en".into(),
+        };
+
+        let client = ApnsClient::new();
+        let err = client.send_to_device(&cfg, &tok, false, &payload).unwrap_err();
+        server.join().unwrap();
+        assert!(err.contains("410"), "err={err}");
+        assert!(err.contains("Unregistered"), "err={err}");
     }
 }

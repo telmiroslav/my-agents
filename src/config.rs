@@ -211,26 +211,57 @@ pub struct PairedDevice {
     pub muted_kinds: Vec<String>,
 }
 
-/// Настройки прямых push-уведомлений в Apple APNs (без внешнего сервера).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Настройки push-уведомлений на iPhone.
+///
+/// По умолчанию ПК отправляет пуши через встроенный Cloudflare Worker Push Relay (без ключей на ПК;
+/// включение и выбор типов уведомлений делаются на самом iPhone). Поля `.p8` нужны только для
+/// собственной сборки iOS со своим Apple Developer аккаунтом и задаются через `config.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApnsConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    /// Путь к файлу AuthKey_XXXXXX.p8 из Apple Developer Portal.
-    #[serde(default)]
+    /// Переопределение адреса Push Relay (например, свой Cloudflare Worker).
+    /// Если пусто — используется `MY_AGENTS_PUSH_RELAY_URL` или встроенный адрес.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub relay_url: String,
+    /// Отключить отправку пушей с этого ПК (обычно управляется на iPhone).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disabled: bool,
+    /// Необязательный прямой режим для собственной сборки iOS: путь к файлу AuthKey_XXXXXX.p8.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key_path: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key_id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub team_id: String,
-    #[serde(default = "default_bundle_id")]
+    #[serde(default = "default_bundle_id", skip_serializing_if = "is_default_bundle_id")]
     pub bundle_id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub sandbox: bool,
+}
+
+impl Default for ApnsConfig {
+    fn default() -> Self {
+        Self {
+            relay_url: String::new(),
+            disabled: false,
+            key_path: String::new(),
+            key_id: String::new(),
+            team_id: String::new(),
+            bundle_id: default_bundle_id(),
+            sandbox: false,
+        }
+    }
 }
 
 fn default_bundle_id() -> String {
     "com.myagents.ios".into()
+}
+
+fn is_default_bundle_id(s: &str) -> bool {
+    s.is_empty() || s == "com.myagents.ios"
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Настройки встроенного сервера удалённого доступа.

@@ -127,7 +127,6 @@ struct PluginsUi {
 struct RemoteUi {
     port_text: String,
     apns_testing: bool,
-    apns_result: Option<Result<usize, String>>,
 }
 
 pub struct SettingsState {
@@ -284,7 +283,10 @@ impl App {
                 }
                 Msg::ApnsTest(r) => {
                     self.settings.remote.apns_testing = false;
-                    self.settings.remote.apns_result = Some(r);
+                    match r {
+                        Ok(n) => self.toast(format!("{} ({n})", t("Тестовый пуш отправлен", "Test push sent"))),
+                        Err(e) => self.toast(format!("{}: {e}", t("Ошибка пуша", "Push error"))),
+                    }
                 }
                 Msg::BrowserStatus(st) => {
                     self.settings.browser.loading = false;
@@ -1096,7 +1098,7 @@ impl App {
         page_title(
             ui,
             t("Телефон и уведомления", "Remote & notifications"),
-            t("Уведомления на Linux-десктоп, встроенный сервер для iPhone (Wi-Fi или туннель, со сквозным шифрованием) и прямые push-уведомления Apple APNs.", "Linux desktop notifications, built-in server for iPhone (Wi-Fi or tunnel, end-to-end encrypted), and direct Apple APNs pushes."),
+            t("Уведомления на Linux-десктоп и встроенный сервер для iPhone (Wi-Fi или туннель, со сквозным шифрованием).", "Linux desktop notifications and built-in server for iPhone (Wi-Fi or tunnel, end-to-end encrypted)."),
             |_| {},
         );
 
@@ -1271,15 +1273,35 @@ impl App {
                 let online = self.remote.as_ref().map(|s| s.online_devices()).unwrap_or_default();
                 let mut revoke_id: Option<String> = None;
                 let mut revoke_all = false;
+                let has_push_device = self.cfg.remote.devices.iter().any(|d| {
+                    d.apns_token.as_deref().is_some_and(|t| !t.trim().is_empty())
+                });
+                let can_test_push = has_push_device && crate::remote::apns::is_configured(&self.cfg.remote.apns);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("{} ({})", t("Подключённые устройства", "Paired devices"), self.cfg.remote.devices.len())).size(13.5).color(TEXT2));
-                    if self.cfg.remote.devices.len() > 1 {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if soft_button(ui, t("Отключить все", "Revoke all")).clicked() {
-                                revoke_all = true;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.cfg.remote.devices.len() > 1 && soft_button(ui, t("Отключить все", "Revoke all")).clicked() {
+                            revoke_all = true;
+                        }
+                        if can_test_push {
+                            let testing = self.settings.remote.apns_testing;
+                            if testing {
+                                ui.add(egui::Spinner::new().size(13.0).color(ACCENT));
                             }
-                        });
-                    }
+                            if soft_button_enabled(ui, t("Тест пуша", "Test push"), !testing).clicked() {
+                                self.settings.remote.apns_testing = true;
+                                let rcfg = self.cfg.remote.clone();
+                                let tx = self.settings.tx.clone();
+                                let ctx = self.ctx.clone();
+                                std::thread::spawn(move || {
+                                    let n = crate::notify::Notifier::new();
+                                    let res = n.test_apns(&rcfg);
+                                    let _ = tx.send(Msg::ApnsTest(res));
+                                    ctx.request_repaint();
+                                });
+                            }
+                        }
+                    });
                 });
                 if self.cfg.remote.devices.is_empty() {
                     ui.add_space(4.0);
@@ -1297,7 +1319,7 @@ impl App {
                                     ui.spacing_mut().item_spacing.y = 1.0;
                                     let mut meta = format!("{} · {}", if is_on { t("онлайн", "online") } else { t("офлайн", "offline") }, crate::store::fmt_time(&d.paired_at));
                                     if d.apns_token.is_some() {
-                                        meta.push_str(" · APNs ✓");
+                                        meta.push_str(" · Push ✓");
                                     }
                                     ui.label(RichText::new(&d.name).size(13.5).color(TEXT));
                                     ui.label(RichText::new(meta).size(11.5).color(FAINT));
@@ -1317,84 +1339,6 @@ impl App {
                 } else if let Some(id) = revoke_id {
                     self.revoke_remote_device(&id);
                 }
-            });
-        });
-
-        ui.add_space(12.0);
-
-        // 3. Apple APNs прямые пуши на iPhone
-        card(ui, |ui| {
-            Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(format!("{}  {}", icon::BOLT, t("Push-уведомления на iPhone (Apple APNs)", "iPhone Push Notifications (Apple APNs)"))).size(15.0).color(TEXT));
-                ui.label(RichText::new(t("ПК отправляет пуши напрямую в Apple APNs с помощью ключа .p8 из Apple Developer Portal — внешний сервер не нужен.", "Your PC pushes directly to Apple APNs using a .p8 Auth Key from Apple Developer Portal — no external server needed.")).size(12.0).color(FAINT));
-                ui.add_space(6.0);
-                let mut changed = false;
-                let mut apns_on = self.cfg.remote.apns.enabled;
-                if switch_row(ui, "", t("Включить Apple APNs", "Enable Apple APNs"), t("Присылать пуши на заблокированный iPhone при ответах и запросах разрешений.", "Deliver push notifications to your locked iPhone on replies and approvals."), &mut apns_on).changed() {
-                    self.cfg.remote.apns.enabled = apns_on;
-                    changed = true;
-                }
-                ui.add_space(6.0);
-                let field_row = |ui: &mut Ui, label: &str, val: &mut String, hint: &str| -> bool {
-                    let mut c = false;
-                    ui.horizontal(|ui| {
-                        ui.add_sized([120.0, 24.0], egui::Label::new(RichText::new(label).size(12.5).color(TEXT2)));
-                        if ui.add(egui::TextEdit::singleline(val).hint_text(hint).desired_width(f32::INFINITY)).lost_focus() {
-                            c = true;
-                        }
-                    });
-                    c
-                };
-                if field_row(ui, t("Файл ключа (.p8):", "Key file (.p8):"), &mut self.cfg.remote.apns.key_path, "/path/to/AuthKey_XXXXXXXXXX.p8") {
-                    changed = true;
-                }
-                if field_row(ui, "Key ID:", &mut self.cfg.remote.apns.key_id, "10 символов (например AB12CD34EF)") {
-                    changed = true;
-                }
-                if field_row(ui, "Team ID:", &mut self.cfg.remote.apns.team_id, "10 символов из Apple Developer") {
-                    changed = true;
-                }
-                if field_row(ui, "Bundle ID:", &mut self.cfg.remote.apns.bundle_id, "com.myagents.ios") {
-                    changed = true;
-                }
-                let mut sb = self.cfg.remote.apns.sandbox;
-                if widgets::checkbox(ui, &mut sb, RichText::new(t("Режим Sandbox (для отладочных сборок из Xcode)", "Sandbox mode (for Xcode debug builds)")).size(12.5).color(TEXT2)).changed() {
-                    self.cfg.remote.apns.sandbox = sb;
-                    changed = true;
-                }
-                if changed {
-                    self.save_cfg();
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let testing = self.settings.remote.apns_testing;
-                    if soft_button_enabled(ui, t("Отправить тестовый пуш на iPhone", "Send test push to iPhone"), !testing && self.cfg.remote.apns.enabled).clicked() {
-                        self.settings.remote.apns_testing = true;
-                        self.settings.remote.apns_result = None;
-                        let rcfg = self.cfg.remote.clone();
-                        let tx = self.settings.tx.clone();
-                        let ctx = self.ctx.clone();
-                        std::thread::spawn(move || {
-                            let n = crate::notify::Notifier::new();
-                            let res = n.test_apns(&rcfg);
-                            let _ = tx.send(Msg::ApnsTest(res));
-                            ctx.request_repaint();
-                        });
-                    }
-                    if testing {
-                        ui.add(egui::Spinner::new().size(13.0).color(ACCENT));
-                    } else if let Some(res) = &self.settings.remote.apns_result {
-                        match res {
-                            Ok(n) => {
-                                ui.label(RichText::new(format!("{}  {} ({n})", icon::CHECK, t("Отправлено", "Sent"))).size(12.5).color(OK));
-                            }
-                            Err(e) => {
-                                ui.label(RichText::new(format!("{}  {e}", icon::WARN)).size(12.0).color(BAD));
-                            }
-                        }
-                    }
-                });
             });
         });
     }

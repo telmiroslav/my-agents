@@ -48,9 +48,13 @@ only: not the chats, not the files, not even which API endpoints the phone calls
   its LAN addresses to ntfy.sh encrypted (ChaCha20-Poly1305) with a key only your devices
   know, under a topic derived from your server's secret key.
 - File browsing over the API is limited to your home directory.
-- Push notifications pass through Apple, so they carry no chat content: only the kind of
-  event (for example, "The agent replied") and the chat id to open on tap.
-- APNs keys (`.p8`) stay on your computer; the path is stored in the config, not the key.
+- Push notifications pass through a stateless Cloudflare Worker push relay (`push-relay/`)
+  and Apple APNs, so they carry no chat content: only the event kind (`reply`, `approval`,
+  `ask`, `error`, or `test`), interface language, and the chat id to open on tap. The relay
+  maps event kinds to fixed strings and rejects arbitrary notification text.
+- Your Apple Developer `.p8` key lives only in Cloudflare Worker Secrets (never in the
+  repository or the desktop binary). Self-hosted builds can alternatively set a local `.p8`
+  path in `~/.config/my-agents/config.json`.
 
 ### What stays visible
 

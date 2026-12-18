@@ -1,0 +1,14 @@
+name = "my-agents-push"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+ALLOW_SANDBOX = "true"
+MAX_PER_TOKEN_PER_MIN = "30"
+MAX_PER_IP_PER_MIN = "60"
+
+# Set secrets via CLI (never put them in this file):
+#   npx wrangler secret put APNS_KEY_P8 < /path/to/AuthKey_XXXXXXXXXX.p8
+#   npx wrangler secret put APNS_KEY_ID
+#   npx wrangler secret put APNS_TEAM_ID
+#   npx wrangler secret put APNS_BUNDLE_ID

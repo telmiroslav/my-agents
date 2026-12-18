@@ -47,6 +47,7 @@
 		E0C8273768FFB38E1D807B00 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F83D77873909BF019D20A45 /* KeychainStore.swift */; };
 		F38DDEB565C14796F9CD2974 /* MediaSplit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29AEC465F7BF346BE3085BA0 /* MediaSplit.swift */; };
 		F487CE367CF708A8EFE189A2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BA2422897351D1A2F1D27AE9 /* Assets.xcassets */; };
+		B2C3D4E5F60718293A4B5C6D /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5C /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -100,6 +101,7 @@
 		9C2BEF934CDED922902EFF74 /* APIModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIModels.swift; sourceTree = "<group>"; };
 		A57796339699EE627EF0458D /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
 		AABCB3298DD185EF3D79EA3A /* MediaViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaViews.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B5C /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		BA2422897351D1A2F1D27AE9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB3706DA13DD3AE02BF56F95 /* SecureLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureLink.swift; sourceTree = "<group>"; };
 		7A4D2E81C6B39F05D1E8A263 /* E2ECrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = E2ECrypto.swift; sourceTree = "<group>"; };
@@ -138,6 +140,7 @@
 				2588127807E368B9BCEABCCF /* AppDelegate.swift */,
 				BA2422897351D1A2F1D27AE9 /* Assets.xcassets */,
 				2D28CF23135E5FB3ED418D77 /* MyAgentsApp.swift */,
+				A1B2C3D4E5F60718293A4B5C /* PrivacyInfo.xcprivacy */,
 				43093704EBBB8F5D6778641D /* Models */,
 				1007C2236EECA37780E2630C /* Services */,
 				57460D6F2B2BC9413940B3C6 /* Theme */,
@@ -336,6 +339,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				F487CE367CF708A8EFE189A2 /* Assets.xcassets in Resources */,
+				B2C3D4E5F60718293A4B5C6D /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

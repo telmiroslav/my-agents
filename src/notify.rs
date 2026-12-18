@@ -92,7 +92,7 @@ impl Notifier {
                 .is_some_and(|t| !t.trim().is_empty())
         });
 
-        if remote_cfg.apns.enabled && has_apns_device {
+        if crate::remote::apns::is_configured(&remote_cfg.apns) && has_apns_device {
             let apns = Arc::clone(&self.apns);
             let apns_cfg = remote_cfg.apns.clone();
             let devices = remote_cfg.devices.clone();
@@ -103,10 +103,13 @@ impl Notifier {
         }
     }
 
-    /// Sends a test APNs push synchronously to all paired devices that have an APNs token.
+    /// Sends a test push synchronously to all paired devices that have an APNs token.
     pub fn test_apns(&self, remote_cfg: &RemoteConfig) -> Result<usize, String> {
-        if !remote_cfg.apns.enabled {
-            return Err("APNs push notifications are disabled".into());
+        if remote_cfg.apns.disabled {
+            return Err("Push notifications are disabled in config".into());
+        }
+        if !crate::remote::apns::is_configured(&remote_cfg.apns) {
+            return Err("Push relay URL is not configured".into());
         }
         let has_token = remote_cfg.devices.iter().any(|d| {
             d.apns_token
@@ -117,14 +120,7 @@ impl Notifier {
             return Err("No paired devices with an APNs token".into());
         }
 
-        let payload = ApnsPayload {
-            title: "My Agents".into(),
-            subtitle: None,
-            body: crate::i18n::t("Тестовое push-уведомление", "Test push notification").into(),
-            chat_id: None,
-            folder: None,
-            kind: NotifyKind::Test.as_str().into(),
-        };
+        let payload = private_push(NotifyKind::Test, None);
 
         let results = self.apns.send_all(&remote_cfg.apns, &remote_cfg.devices, &payload);
         let mut ok_count = 0usize;
@@ -239,6 +235,7 @@ fn private_push(kind: NotifyKind, chat_id: Option<String>) -> ApnsPayload {
         chat_id,
         folder: None,
         kind: kind.as_str().to_string(),
+        lang: crate::i18n::lang().code().to_string(),
     }
 }
 
